@@ -12,6 +12,16 @@ using System.Text;
 using System.Threading;
 
 namespace BlastIsland.Net {
+    // Transport the authoritative side talks through: the local TcpListener in a
+    // standalone server, or the relay room when the host runs in the browser.
+    public interface INetServer {
+        void DropDead();
+        List<WsClient> Snapshot();
+        List<string> Drain(WsClient c);
+        void Send(WsClient c, string msg);
+        void Broadcast(string msg);
+    }
+
     public class WsClient {
         public int connId;
         public TcpClient tcp;
@@ -22,7 +32,7 @@ namespace BlastIsland.Net {
         public string playerId;                        // assigned after "join"
     }
 
-    public class WsServer {
+    public class WsServer : INetServer {
         public readonly List<WsClient> clients = new();
         TcpListener listener; Thread acceptThread; int nextConn = 1; bool running;
         readonly object sync = new object();
