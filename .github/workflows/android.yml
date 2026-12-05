@@ -53,6 +53,7 @@ jobs:
           BLAST_KEYPASS_FILE: ${{ runner.temp }}/signing/keystore.pass
         with:
           unityVersion: 6000.3.29f1
+          containerRegistryImageVersion: 4
           targetPlatform: Android
           buildMethod: BuildAndroid.BuildFromCI
           allowDirtyBuild: true
