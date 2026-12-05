@@ -15,14 +15,31 @@ using UnityEngine;
 public static class BuildAndroid
 {
     const string Pkg = "ahmed100games.blastisland";
-    const string Keystore = "/downloads/.build/blast-island-release.keystore";
-    const string PassFile = "/home/sandbox/.config/blast-island/keystore.pass";
+    // Keystore path and password file can be overridden for CI runners.
+    static string Keystore => Environment.GetEnvironmentVariable("BLAST_KEYSTORE") ?? "/downloads/.build/blast-island-release.keystore";
+    static string PassFile => Environment.GetEnvironmentVariable("BLAST_KEYPASS_FILE") ?? "/home/sandbox/.config/blast-island/keystore.pass";
     const string OutDir = "Builds/Android";
+
+    static string OutPath()
+    {
+        bool arm64Only = Environment.GetEnvironmentVariable("BLAST_ARCH") == "arm64";
+        bool mono = Environment.GetEnvironmentVariable("BLAST_BACKEND") == "mono";
+        return Path.Combine(OutDir, (mono ? "blast-island-mono" : "blast-island") + (arm64Only ? "-arm64" : "") + ".apk");
+    }
+
+    // Entry point for CI: builds, then returns the APK path for the runner to upload.
+    public static string BuildFromCI()
+    {
+        BuildAPK();
+        string p = OutPath();
+        if (!File.Exists(p)) throw new Exception("APK was not produced at " + p);
+        return p;
+    }
 
     [MenuItem("Blast Island/Build Android APK")]
     public static void BuildAPK()
     {
-        string pass = File.ReadAllText(PassFile).Trim();
+        string pass = Environment.GetEnvironmentVariable("BLAST_KEYPASS") ?? File.ReadAllText(PassFile).Trim();
         bool arm64Only = Environment.GetEnvironmentVariable("BLAST_ARCH") == "arm64";
         bool mono = Environment.GetEnvironmentVariable("BLAST_BACKEND") == "mono";
 
@@ -58,7 +75,7 @@ public static class BuildAndroid
         if (scenes.Length == 0) scenes = new[] { "Assets/Scenes/Main.unity" };
 
         Directory.CreateDirectory(OutDir);
-        string outPath = Path.Combine(OutDir, (mono ? "blast-island-mono" : "blast-island") + (arm64Only ? "-arm64" : "") + ".apk");
+        string outPath = OutPath();
         var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
         {
             scenes = scenes,

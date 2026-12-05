@@ -1,0 +1,65 @@
+name: Android APK
+
+# Builds a sideload-signed release APK on GitHub's runner (16 GB RAM), which is
+# what this project cannot do on a 2 GB machine. Manual trigger only.
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: "il2cpp (arm64 + armv7) or mono (armv7 only)"
+        default: il2cpp
+        type: choice
+        options: [il2cpp, mono]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc || true
+          df -h /
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ inputs.backend }}-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-Android-${{ inputs.backend }}-
+            Library-Android-
+
+      - name: Write signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYPASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing/blast-island-release.keystore"
+          printf '%s' "$KEYPASS" > "$RUNNER_TEMP/signing/keystore.pass"
+          chmod 600 "$RUNNER_TEMP/signing/"*
+
+      - name: Build APK
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          BLAST_BACKEND: ${{ inputs.backend }}
+          BLAST_KEYSTORE: ${{ runner.temp }}/signing/blast-island-release.keystore
+          BLAST_KEYPASS_FILE: ${{ runner.temp }}/signing/keystore.pass
+        with:
+          unityVersion: 6000.3.29f1
+          targetPlatform: Android
+          buildMethod: BuildAndroid.BuildFromCI
+          allowDirtyBuild: true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: blast-island-apk-${{ inputs.backend }}
+          path: Builds/Android/*.apk
+          if-no-files-found: error
