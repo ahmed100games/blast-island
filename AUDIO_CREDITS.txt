@@ -1,0 +1,15 @@
+All clips CC0 (public domain), from OpenGameArt.org. Licence read from each page.
+explosion2, explosions4, explosion3 (boom_a, boom_b, boom_big): "Explosions" by EZduzziteh, CC0. https://opengameart.org/content/explosions-4
+step0-5: cut from fallfantozi.ogg, "Fantozzi's Footsteps (Grass/Sand & Stone)" by Raassh, CC0. https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+fuse: "Simple Fuse Sound", CC0. https://opengameart.org/content/simple-fuse-sound
+whoosh (first 0.65 s of whoosh2): "Air whoosh", CC0. https://opengameart.org/content/air-whoosh
+pickup: "Item Pickup / Key", CC0. https://opengameart.org/content/item-pickup-key
+All were converted to mono Ogg Vorbis. Footsteps and whoosh were trimmed.
+hurt0-2, death0-1: cut from "grunts of male death and pain" (49 s file), CC0. https://opengameart.org/content/grunts-male-death-and-pain . Segments were chosen by length from the waveform (short = pain, long = death), not by ear.
+click: click3 from "51 UI sound effects (buttons, switches and clicks)" by Kenney Vleugels (kenney.nl), CC0. https://opengameart.org/content/51-ui-sound-effects-buttons-switches-and-clicks
+craft_start (clink2), craft_done (clink1): from "Metal Impact Sounds", CC0. https://opengameart.org/content/metal-impact-sounds
+Ambient bed (nature only, replaces the beach waves and the 'Forest Ambience' track, which OpenGameArt files under Art Type: Music):
+amb_birds: 'Ambient Bird Sounds' by isaiah658, CC0, field recording, 30 s. Compressed and limited so single calls do not jump out; crossfaded into a seamless loop. https://opengameart.org/content/ambient-bird-sounds
+amb_wind: 'wind1' by Luke.RUSTLTD, CC0, synthesised wind (Pure Data), 40 s cut, band-limited 80 Hz to 3.5 kHz, crossfaded loop. https://opengameart.org/content/wind1
+amb_leaves: rustle02, 05, 08, 11, 14, 17 from '20 Rustles of dry leaves' by qubodup, CC0, trimmed and joined with gaps into a 16 s crossfaded loop. https://opengameart.org/content/20-rustles-dry-leaves
+pickup (replaced 2026-12-05, Ahmed: no tonal sounds): a 0.26 s dry-leaf rustle burst cut from my amb_leaves clip, i.e. from rustle05/'20 Rustles of dry leaves' by qubodup, CC0 (https://opengameart.org/content/20-rustles-dry-leaves), band-passed 300 Hz to 5 kHz, faded, mono Ogg. The earlier tonal 'Item Pickup / Key' clip is no longer used.
