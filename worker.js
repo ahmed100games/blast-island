@@ -63,6 +63,22 @@ export default {
       const id = env.RELAY.idFromName("relay");
       return env.RELAY.get(id).fetch(request);
     }
+    // Unity's loader asks for the .gz payloads directly; they must be served
+    // with Content-Encoding: gzip or the browser hands raw gzip bytes to Unity.
+    const gz = url.pathname.match(/^\/Build\/([^/]+\.gz)$/);
+    if (gz) {
+      const assetUrl = new URL(request.url);
+      const res = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+      if (!res.ok) return res;
+      const inner = gz[1].replace(/\.gz$/, "");
+      const type = inner.endsWith(".wasm") ? "application/wasm"
+        : inner.endsWith(".js") ? "application/javascript"
+        : "application/octet-stream";
+      const h = new Headers(res.headers);
+      h.set("Content-Encoding", "gzip");
+      h.set("Content-Type", type);
+      return new Response(res.body, { status: 200, headers: h });
+    }
     return env.ASSETS.fetch(request);
   },
 };
