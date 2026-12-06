@@ -1005,6 +1005,12 @@ namespace BlastIsland {
         static readonly Dictionary<string, AnimationClip[]> charClips = new();
         static readonly string[] CHAR_NAMES = { "Casual_Male", "Casual_Female", "Casual2_Male", "Casual2_Female", "Casual3_Male", "Casual3_Female", "Casual_Bald" };
 
+        static readonly Dictionary<string, Texture2D> softTexCache = new();
+        static Texture2D SoftTex(string path) { // cached so the lash texture is loaded once, not per renderer
+            if (softTexCache.TryGetValue(path, out var t)) return t;
+            t = Resources.Load<Texture2D>(path); softTexCache[path] = t; return t;
+        }
+
         static string CharPick() { // ?char=Teen / ?char=Base_Male pins the candidate; absent means the old round-robin
             if (charPickRead) return charPick;
             charPickRead = true;
@@ -1079,10 +1085,10 @@ namespace BlastIsland {
                     // warm the skin so the face is not washed out, and pull the eye line off pure black.
                     else if (prefab.name.StartsWith("Base_Male")) {
                         string tn = m.mainTexture != null ? m.mainTexture.name : "";
-                        if (mn.Contains("Eyeline") || mn.Contains("Eyelash") || mn.Contains("Brow") || tn.Contains("Eyeline") || tn.Contains("Eyelash") || tn.Contains("Brow"))
-                            m.color = new Color(.60f, .47f, .45f);
-                        else if (mn.Contains("Face") || mn.Contains("Body") || mn.Contains("Skin") || tn.Contains("Face_00") || tn.Contains("Body_00"))
-                            m.color = new Color(1f, .82f, .70f);
+                        string key = (mn + "|" + tn).ToLowerInvariant();
+                        if (key.Contains("lash")) { var so = SoftTex("Models/Anime/VRMTextures/eyelash_soft"); if (so != null) { m.mainTexture = so; m.color = Color.white; } }      // lightened lash: the flat shader multiplies, so a black lash can only be fixed by a lighter texture
+                        else if (key.Contains("eyeline")) { var so2 = SoftTex("Models/Anime/VRMTextures/eyeline_soft"); if (so2 != null) { m.mainTexture = so2; m.color = Color.white; } }
+                        else if (key.Contains("face_00") || key.Contains("body_00") || key.Contains("skin")) m.color = new Color(1f, .82f, .70f); // warm skin so the face is not washed out
                     }
                     // casual pack reads best fullbright (toon look, matches the flat matte world): shade side no longer goes muddy
                     if (!anime && (mn == "Shirt" || mn == "Skin" || mn == "Face" || mn == "Hair" || mn == "Pants" || mn == "Belt")) {
@@ -1102,6 +1108,7 @@ namespace BlastIsland {
                 }
                 Debug.Log("TEEN_TEX " + (tx != null ? tx.name : "NULL"));
             }
+            if (prefab.name.StartsWith("Base_Male")) { var allm = new List<string>(); foreach (var r2 in src.GetComponentsInChildren<Renderer>()) foreach (var mm in r2.sharedMaterials) if (mm != null) allm.Add(mm.name + "<" + (mm.mainTexture != null ? mm.mainTexture.name : "-") + ">"); Debug.Log("VRM_MATS " + string.Join(",", allm.Distinct())); }
             // Mecanim (humanoid retarget of the Quaternius donor clips onto any humanoid avatar)
             var animator = src.GetComponentInChildren<Animator>();
             if (animator == null && prefab.name.StartsWith("Base_Male")) animator = src.AddComponent<Animator>(); // glTF import brings no Animator
