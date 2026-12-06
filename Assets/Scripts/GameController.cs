@@ -1598,7 +1598,7 @@ namespace BlastIsland {
         Entity SpawnFighterVisual(string name, int i, Vector3 pos) {
             var go = new GameObject(name);
             go.transform.position = pos;
-            BuildHumanFighter(go.transform, i);
+            if (!BuildCharacter(go.transform, i)) BuildHumanFighter(go.transform, i); // rigged human when the assets are there, procedural body as fallback
             var crown = GameObject.CreatePrimitive(PrimitiveType.Cube);
             crown.transform.SetParent(go.transform);
             crown.transform.localPosition = new Vector3(0, .78f, 0); // feet sit at root-1, fighters are 1.75 tall -> head top ~= root+0.75
