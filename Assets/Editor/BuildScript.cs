@@ -78,7 +78,6 @@ namespace BlastIsland {
                 options = BuildOptions.None,
             };
             // free editor memory before il2cpp/link: the 2GB sandbox OOM-kills Unity during UnityLinker otherwise
-            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); // drop the loaded world before the player build
             UnityEditor.EditorUtility.UnloadUnusedAssetsImmediate(true);
             System.GC.Collect();
             System.GC.WaitForPendingFinalizers();
