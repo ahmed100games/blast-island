@@ -3505,8 +3505,8 @@ namespace BlastIsland {
             {   // net debug (my instrumentation): proves snapshots arrive and which slot this tab owns
                 var ds = new GUIStyle(tiny) { fontStyle = FontStyle.Bold };
                 ds.normal.textColor = new Color(.7f, 1f, .8f);
-                GUI.color = new Color(0, 0, 0, .5f); GUI.DrawTexture(new Rect(4, 40, 330, 16), white); GUI.color = Color.white;
-                GUI.Label(new Rect(6, 41, 330, 15), $"net slot {myNetId} snaps {clientSnaps} ents {(lastSnap != null ? lastSnap.ents.Count : 0)} sel {sel}", ds);
+                GUI.color = new Color(0, 0, 0, .5f); GUI.DrawTexture(new Rect(4, 96, 330, 16), white); GUI.color = Color.white;
+                GUI.Label(new Rect(6, 97, 330, 15), $"net slot {myNetId} snaps {clientSnaps} ents {(lastSnap != null ? lastSnap.ents.Count : 0)} sel {sel}", ds);
             }
         }
 
