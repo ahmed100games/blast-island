@@ -70,9 +70,10 @@ namespace BlastIsland {
             PlayerSettings.SetIl2CppCodeGeneration(UnityEditor.Build.NamedBuildTarget.WebGL, UnityEditor.Build.Il2CppCodeGeneration.OptimizeSize);
             PlayerSettings.WebGL.emscriptenArgs = "-O0"; // wasm-opt at -O1/-O2 is what the OOM killer hits on this box; ship unoptimized wasm and optimize later on CI
             // memory wall on this 2GB box: the emcc/wasm-opt link is what the OOM killer hits, so cut the link input.
-            bool gz = System.Environment.GetEnvironmentVariable("BLAST_COMPRESS") == "gzip";
-            PlayerSettings.WebGL.compressionFormat = gz ? WebGLCompressionFormat.Gzip : WebGLCompressionFormat.Disabled; // plain by default; gzip only when a Workers 25 MiB asset cap is hit
-            PlayerSettings.WebGL.decompressionFallback = gz; // plain files; Cloudflare compresses on the wire
+            string comp = System.Environment.GetEnvironmentVariable("BLAST_COMPRESS") ?? "";
+            bool gz = comp == "gzip", br = comp == "brotli";
+            PlayerSettings.WebGL.compressionFormat = br ? WebGLCompressionFormat.Brotli : gz ? WebGLCompressionFormat.Gzip : WebGLCompressionFormat.Disabled; // plain by default; gzip for the Workers 25 MiB cap; brotli for itch's upload cap
+            PlayerSettings.WebGL.decompressionFallback = gz || br; // plain files; Cloudflare compresses on the wire
             PlayerSettings.SetManagedStrippingLevel(UnityEditor.Build.NamedBuildTarget.WebGL, ManagedStrippingLevel.Disabled); // no mark/strip pass: the linker's memory is what this 2GB box cannot spare
             var opts = new BuildPlayerOptions {
                 scenes = new[] { "Assets/Scenes/Main.unity" },
