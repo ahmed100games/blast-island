@@ -30,6 +30,7 @@ namespace BlastIsland.Net {
         public string id; public string name; public string style;
         public float x, y, z, ry;        // position + yaw (degrees)
         public int hp, chips, cdata, mat;
+        public float stam;               // stamina 0..1 (client HUD bar; per player since 2026-12-06)
         public bool alive, crowned;
         public string anim;              // "idle" | "walk" (drives CharAnimDriver-equivalent on remotes)
     }

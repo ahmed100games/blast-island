@@ -95,6 +95,8 @@ namespace BlastIsland {
         public Vector3 pos { get => go.transform.position; set => go.transform.position = value; }
         public Vector3 vel = Vector3.zero;
         public float hp = 100, throwCd, dodgeCd, dodgeT, channel, kdT;
+        public float stam = 1f;     // per-player stamina: p0 and every net-driven human; bots do not drain
+        public int chips, cdata, mat; // client view only: values copied from the snapshot so the HUD can draw them
         public bool alive = true, grounded, isBot;
         public int sel;
         public BotBrain brain;
@@ -207,15 +209,16 @@ namespace BlastIsland {
         // IMGUI only sees the primary touch, so a finger that lands on a HUD button while the sticks are held never
         // clicks it. Hit-test the same rects against every finger ourselves (phone play: move + aim + throw at once).
         bool HudTouch(Vector2 tp, int fid) {
-            if (phase != "play" || core == null || ents.Count == 0) return false;
+            bool clientMode = clientUrl != null || netClient; // online member: no local match core, but the same touch HUD
+            if (phase != "play" || (core == null && !clientMode) || ents.Count == 0) return false;
             if (gearOpen || bimOpen) return false; // modal panels are tap-only; IMGUI handles those
             bool In(Rect r) => tp.x >= r.x && tp.x <= r.x + r.width && tp.y >= VH - (r.y + r.height) && tp.y <= VH - r.y;
-            if (craftOpen) { // craft list: rows craft on tap; a tap anywhere else closes it and still acts normally
+            if (craftOpen && !clientMode) { // craft list: rows craft on tap; a tap anywhere else closes it and still acts normally
                 for (int ri = 0; ri < CRAFT_LIST.Length; ri++) if (In(CraftRow(ri, 504, 49))) { CraftRowTap(ri); Click(); return true; }
                 if (!In(new Rect(430 - 35, 504 - 24.5f, 70, 49))) craftOpen = false;
             }
-            if (In(new Rect(809.5f + 6, 14.5f + 6, 121 - 12, 121 - 12))) { Debug.Log("BTN minimap tap radarCd=" + radarCd); FireRadar(); Click(); return true; }
-            if (In(new Rect(787 - 16, 156 - 16, 32, 32))) { Debug.Log("BTN magnifier radarCd=" + radarCd); FireRadar(); Click(); return true; }
+            if (In(new Rect(809.5f + 6, 14.5f + 6, 121 - 12, 121 - 12))) { Debug.Log("BTN minimap tap radarCd=" + radarCd); if (core != null) FireRadar(); Click(); return true; }
+            if (In(new Rect(787 - 16, 156 - 16, 32, 32))) { Debug.Log("BTN magnifier radarCd=" + radarCd); if (core != null) FireRadar(); Click(); return true; }
             if (In(new Rect(761 - 22, 39 - 20, 45, 41))) { gearOpen = !gearOpen; Debug.Log("BTN gear gearOpen=" + gearOpen); Click(); return true; }
             if (In(new Rect(821 - 56, 291 - 15, 112, 31))) {
                 bool nearCrate2 = crate != null && Vector3.Distance(ents[0].pos, crate.transform.position) < 3.2f;
@@ -223,13 +226,14 @@ namespace BlastIsland {
             }
             if (In(new Rect(663 - 24, 390 - 24, 48, 48))) {
                 Debug.Log("BTN bim switch from sel=" + ents[0].sel);
-                for (int n = 1; n <= BIM_TYPES.Length; n++) { int k2 = (ents[0].sel + n) % BIM_TYPES.Length; if (k2 == 0 || core.BimCount("p0", BIM_TYPES[k2]) > 0) { ents[0].sel = k2; break; } }
+                for (int n = 1; n <= BIM_TYPES.Length; n++) { int k2 = (ents[0].sel + n) % BIM_TYPES.Length; if (k2 == 0 || core == null || core.BimCount("p0", BIM_TYPES[k2]) > 0) { ents[0].sel = k2; break; } }
                 Click(); return true;
             }
             if (In(new Rect(731 - 53, 446 - 16, 106, 33))) { gearOpen = !gearOpen; Debug.Log("BTN escape gearOpen=" + gearOpen); Click(); return true; }
             float cy4 = 504, ch4 = 49;
             if (In(new Rect(430 - 35, cy4 - ch4 / 2, 70, ch4))) {
-                craftOpen = !craftOpen; bimOpen = false; Debug.Log("BTN craft list open=" + craftOpen + " materials=" + core.ById("p0").materials);
+                if (clientMode) { wantCraft = true; Debug.Log("BTN craft (client) sel=" + ents[0].sel); } // the server crafts from the selection; no local recipe list
+                else { craftOpen = !craftOpen; bimOpen = false; Debug.Log("BTN craft list open=" + craftOpen + " materials=" + core.ById("p0").materials); }
                 Click(); return true;
             }
             if (In(new Rect(525 - 52, cy4 - ch4 / 2, 105, ch4))) { bimOpen = !bimOpen; Debug.Log("BTN bimselect open=" + bimOpen); Click(); return true; }
@@ -237,7 +241,7 @@ namespace BlastIsland {
             return false;
         }
         Vector2 lastTouch, camKnob, camStart; int camFinger = -1, stickFinger = -1;
-        bool wantThrow, wantJump, wantDodge;
+        bool wantThrow, wantJump, wantDodge, wantCraft; int clientSnaps;
         int throwFinger = -1; float aimHoldT; const float AIM_MAX = 4f, AIM_ORANGE = 2.5f; // hold-to-aim: auto-throw cap and orange warning time (MY tuning)
         bool AimHeld() { return throwFinger != -1 || Input.GetKey(KeyCode.F); }
         readonly HashSet<int> hudFingers = new(); // fingers parked on a HUD button (IMGUI ignores non-primary touches)
@@ -1994,6 +1998,11 @@ namespace BlastIsland {
                     float mm = new Vector2(move.x, move.z).magnitude;
                     stam = Mathf.Clamp01(stam + (mm > .12f ? -dt * .035f : dt * .20f)); // Ahmed 2026-12-05: the old .085 drained the bar in 12 s, so most of a match ran at the slow penalty and the stick felt heavy
                     if (stam <= 0f) spd *= .85f; // gentler penalty: .65 read as the character refusing to move
+                    e.stam = stam; // mirror onto the entity so the snapshot carries the host's own bar too
+                } else if (e.netDriven) { // a joining human gets the same stamina rule; the client HUD needs a real value to draw
+                    float mm = new Vector2(move.x, move.z).magnitude;
+                    e.stam = Mathf.Clamp01(e.stam + (mm > .12f ? -dt * .035f : dt * .20f));
+                    if (e.stam <= 0f) spd *= .85f;
                 }
                 { // movement weight: ramp horizontal speed toward the stick target instead of snapping (MY tuning, UNKNOWN in the original data)
                   var cur = new Vector2(e.vel.x, e.vel.z); var tgt = new Vector2(move.x * spd, move.z * spd);
@@ -2159,7 +2168,7 @@ namespace BlastIsland {
             h.dodge = Input.GetKey(KeyCode.LeftShift) || wantDodge;
             h.throwNow = Input.GetKeyUp(KeyCode.F) || wantThrow;
             for (int k = 0; k < BIM_TYPES.Length; k++) if (Input.GetKeyDown(KeyCode.Alpha1 + k)) h.sel = k;
-            h.craft = Input.GetKeyDown(KeyCode.C);
+            h.craft = Input.GetKeyDown(KeyCode.C) || wantCraft; wantCraft = false; // wantCraft: the client HUD's CRAFT button
             h.radar = Input.GetKeyDown(KeyCode.R);
             return h;
         }
@@ -2219,7 +2228,7 @@ namespace BlastIsland {
                 snap.ents.Add(new Net.EntState {
                     id = e.id, name = e.name, style = e.style,
                     x = e.pos.x, y = e.pos.y, z = e.pos.z, ry = e.go.transform.eulerAngles.y,
-                    hp = Mathf.Max(0, (int)e.hp), chips = st.chips, cdata = st.cdata, mat = st.materials,
+                    hp = Mathf.Max(0, (int)e.hp), chips = st.chips, cdata = st.cdata, mat = st.materials, stam = Mathf.Clamp01(e.stam),
                     alive = e.alive, crowned = e.id == crowned,
                     anim = new Vector3(e.vel.x, 0, e.vel.z).magnitude > .8f ? "walk" : "idle",
                 });
@@ -2253,7 +2262,7 @@ namespace BlastIsland {
             string msg;
             while ((msg = NextNetMsg()) != null) {
                 string kind = Net.Codec.Kind(msg);
-                if (kind == "snap") { lastSnap = JsonUtility.FromJson<Net.SnapMsg>(msg); ApplySnap(lastSnap); }
+                if (kind == "snap") { lastSnap = JsonUtility.FromJson<Net.SnapMsg>(msg); ApplySnap(lastSnap); clientSnaps++; if (ents.Count > 0) ents[0].sel = clientSel; }
                 else if (kind == "end") { phase = "over"; }
             }
             inputAcc += Time.deltaTime;
@@ -2285,7 +2294,7 @@ namespace BlastIsland {
                 }
                 v.vel = new Vector3(es.x, es.y, es.z); // lerp target (client mode only)
                 v.go.transform.rotation = Quaternion.Euler(0, es.ry, 0);
-                v.alive = es.alive; v.hp = es.hp;
+                v.alive = es.alive; v.hp = es.hp; v.stam = es.stam; v.chips = es.chips; v.cdata = es.cdata; v.mat = es.mat;
                 v.go.SetActive(es.alive);
                 v.crown.SetActive(es.crowned && es.alive);
             }
@@ -2669,7 +2678,7 @@ namespace BlastIsland {
             var view = me;
             spectName = null;
             if (!me.alive) {
-                foreach (var p in core.Standings()) {
+                if (core != null) foreach (var p in core.Standings()) { // client mode has no local core: stay on the last view
                     var cand = ents.Find(x => x.id == p.id && x.alive);
                     if (cand != null && cand.id != "p0") { view = cand; spectName = cand.name; break; }
                 }
@@ -3311,10 +3320,194 @@ namespace BlastIsland {
             if (phase == "over") DrawResults();
         }
 
-        // Minimal client-side HUD for online mode (Phase 2, paused): vitals from the latest snapshot.
+        // Client HUD for online mode: the same vitals panel and the same touch layout the host gets, drawn from the
+        // latest snapshot, so a joining player is not blind (Ahmed 2026-12-06). Anything the client genuinely cannot
+        // know yet (per-BIM counts, crafting recipe costs, crate state) is left out rather than faked.
         void DrawClientHud() {
-            GUI.Label(new Rect(18, 12, 200, 30), "ONLINE", big);
-            if (ents.Count > 0 && ents[0] != null) Bar(18, 46, 174, 10, ents[0].hp / 100f, new Color(.22f, .76f, .29f), "HP " + Mathf.Max(0, (int)ents[0].hp));
+            var me = ents.Count > 0 ? ents[0] : null;
+            float remain = lastSnap != null ? lastSnap.remain : 0f;
+            float H = VH, W = VW;
+            var ctr = new GUIStyle(small) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+            var ctr9 = new GUIStyle(ctr) { fontSize = 9 };
+            var hdrStyle = new GUIStyle(tiny) { fontStyle = FontStyle.Bold };
+            hdrStyle.normal.textColor = Color.white;
+
+            // TIME: same plate, same type, same place as the host panel
+            GUI.color = new Color(.05f, .08f, .07f, .78f); GUI.DrawTexture(new Rect(19, 3, 52, 17), white);
+            GUI.color = new Color(.55f, 1f, .70f, 1f);
+            GUI.Label(new Rect(21, 5, 70, 14), "TIME", hdrStyle);
+            GUI.color = Color.white;
+            var bigT = new GUIStyle(big) { alignment = TextAnchor.MiddleCenter };
+            GUI.Label(new Rect(33.6f - 40, 35.6f - 15, 80, 30), Mathf.CeilToInt(Mathf.Max(0f, remain)).ToString(), bigT);
+
+            if (me != null) {
+                {   // HP: the host's measured bar, fed from my own entity in the snapshot
+                    float hx = 89, hy = 24f, hw = 297f, hh = 12f;
+                    GUI.color = new Color(.05f, .05f, .05f, .75f); GUI.DrawTexture(new Rect(hx - 1, hy - 1, hw + 2, hh + 2), white);
+                    GUI.color = new Color(.75f, .12f, .10f, .95f); GUI.DrawTexture(new Rect(hx, hy, hw, hh), white);
+                    GUI.color = new Color(.22f, .78f, .28f); GUI.DrawTexture(new Rect(hx, hy, hw * Mathf.Clamp01(me.hp / 100f), hh), white);
+                    GUI.color = Color.white;
+                    var hps = new GUIStyle(tiny) { alignment = TextAnchor.MiddleLeft, fontStyle = FontStyle.Bold };
+                    GUI.Label(new Rect(hx + 4, hy - 1, 80, hh + 2), ((int)Mathf.Max(0, me.hp)).ToString(), hps);
+                }
+                {   // thin blue stamina bar under the HP bar
+                    float sx = 89, sy = 46.5f, sw = 196f, sh = 4.2f;
+                    GUI.color = new Color(1, 1, 1, .16f); GUI.DrawTexture(new Rect(sx, sy, sw, sh), white);
+                    GUI.color = new Color(.30f, .58f, .95f, .95f); GUI.DrawTexture(new Rect(sx, sy, sw * Mathf.Clamp01(me.stam), sh), white);
+                    GUI.color = Color.white;
+                }
+                {   // C-data plate + three-notch gauge, same geometry as the host
+                    GUI.color = new Color(.05f, .08f, .07f, .78f); GUI.DrawTexture(new Rect(20, 58, 62, 17), white);
+                    GUI.color = new Color(.55f, 1f, .70f, 1f);
+                    GUI.Label(new Rect(22, 60, 90, 14), "C-data", hdrStyle);
+                    float cx2 = 15.4f, cy3 = 75.1f, cw = 202.5f, chh = 15.1f;
+                    GUI.color = new Color(.05f, .05f, .05f, .85f); GUI.DrawTexture(new Rect(cx2 - 1.5f, cy3 - 1.5f, cw + 3, chh + 3), white);
+                    GUI.color = new Color(1, 1, 1, .22f); GUI.DrawTexture(new Rect(cx2, cy3, cw, chh), white);
+                    GUI.color = GOLD;
+                    for (int g = 0; g < 3; g++) { float seg = Mathf.Clamp01((me.cdata / 100f) * 3f - g); if (seg > 0) GUI.DrawTexture(new Rect(cx2 + g * 68, cy3, 65 * seg, chh), white); }
+                    GUI.color = new Color(.05f, .05f, .05f, .55f);
+                    for (int g = 1; g < 3; g++) GUI.DrawTexture(new Rect(cx2 + g * 68 - 1.5f, cy3, 3, chh), white);
+                    GUI.color = Color.white;
+                    var cds = new GUIStyle(tiny) { alignment = TextAnchor.MiddleRight, fontStyle = FontStyle.Bold };
+                    cds.normal.textColor = Color.white;
+                    var cdsShadow = new GUIStyle(cds); cdsShadow.normal.textColor = new Color(0, 0, 0, .85f);
+                    string cdt = me.cdata + "/" + Rules.CDATA_MAX;
+                    GUI.Label(new Rect(cx2 + 1, cy3 + 1, cw - 4, chh), cdt, cdsShadow);
+                    GUI.Label(new Rect(cx2, cy3, cw - 4, chh), cdt, cds);
+                }
+                {   // rank strip: my place by chips inside this snapshot, then the chip count
+                    int rank = 1, chips = me.chips;
+                    if (lastSnap != null) foreach (var es in lastSnap.ents) if (es.alive && es.chips > chips) rank++;
+                    float rx = 5.8f, ry = 123.7f, rw = 212.1f, rh = 18.9f;
+                    GUI.color = new Color(.05f, .05f, .05f, .62f); GUI.DrawTexture(new Rect(rx, ry, rw, rh), white);
+                    GUI.color = GOLD;
+                    GUI.Label(new Rect(rx + 2, ry + 1, 26, rh - 2), "#" + rank, tiny);
+                    GUI.color = Color.white;
+                    var rk = new GUIStyle(tiny) { fontStyle = FontStyle.Bold };
+                    GUI.Label(new Rect(rx + 30, ry + 1, 110, rh - 2), me.name, rk);
+                    GUI.color = new Color(.35f, 1f, .85f);
+                    GUI.Label(new Rect(rx + 148, ry + 1, 62, rh - 2), chips + " / 6", tiny);
+                    GUI.color = Color.white;
+                }
+            }
+
+            // kill feed: latest banner plus two history lines, same place as the host
+            if (feed.Count > 0) {
+                GUI.color = new Color(.02f, .1f, .05f, .85f);
+                GUI.DrawTexture(new Rect(VW / 2 - 230, 144, 460, 24), white);
+                GUI.color = Color.white;
+                var bnr = new GUIStyle(small) { alignment = TextAnchor.MiddleCenter, fontSize = 13 };
+                GUI.Label(new Rect(VW / 2 - 230, 146, 460, 22), feed[0], bnr);
+                for (int i = 1; i < feed.Count && i < 3; i++) {
+                    GUI.color = new Color(0, 0, 0, .42f);
+                    GUI.DrawTexture(new Rect(VW / 2 - 160, 172 + (i - 1) * 18, 320, 16), white);
+                    GUI.color = Color.white;
+                    var hs = new GUIStyle(small) { alignment = TextAnchor.MiddleCenter, fontSize = 12 };
+                    GUI.Label(new Rect(VW / 2 - 160, 172 + (i - 1) * 18, 320, 16), feed[i], hs);
+                }
+            }
+
+            // controls: the host's layout, so a joiner learns one screen
+            int sel = me != null ? me.sel : 0;
+            if (sel < 0 || sel >= BIM_TYPES.Length) sel = 0;
+            {   // action pill (Jump; there is no crate state on the client yet)
+                GUI.color = new Color(.16f, .62f, .42f, .92f);
+                GUI.DrawTexture(new Rect(821 - 56, 291 - 15, 112, 31), circleTex);
+                GUI.color = Color.white;
+                if (GUI.Button(new Rect(821 - 56, 291 - 15, 112, 31), "Jump", new GUIStyle(btnStyle) { fontSize = 12 }) && !touchDevice) wantJump = true;
+            }
+            {   // round BIM switch: icon + slot name, cycles the selection
+                float bx = 663, by = 390;
+                GUI.color = new Color(.16f, .18f, .22f, .92f); GUI.DrawTexture(new Rect(bx - 24, by - 24, 48, 48), circleTex);
+                GUI.color = BIM_COL[sel]; GUI.DrawTexture(new Rect(bx - 14, by - 18, 28, 28), bombTex);
+                GUI.color = Color.white;
+                if (GUI.Button(new Rect(bx - 24, by - 24, 48, 48), "", GUIStyle.none) && !touchDevice) sel = (sel + 1) % BIM_TYPES.Length;
+                var yl = new GUIStyle(ctr9); yl.normal.textColor = new Color(1f, .85f, .25f, 1f);
+                GUI.Label(new Rect(bx - 26, by + 18, 52, 14), BIM_LABEL[sel], yl);
+            }
+            {   // bottom cluster: MAT, CRAFT, BIM SELECT with four slot pips, THROW
+                float cy4 = 504, ch4 = 49;
+                var matSt = new GUIStyle(btnStyle) { fontSize = 12, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+                matSt.normal.textColor = new Color(.4f, 1f, .9f);
+                GUI.color = new Color(0, 0, 0, .5f); GUI.DrawTexture(new Rect(430 - 35, cy4 - ch4 / 2 - 19, 70, 17), white); GUI.color = Color.white;
+                GUI.Label(new Rect(430 - 35, cy4 - ch4 / 2 - 19, 70, 17), "MAT " + (me != null ? me.mat : 0), matSt);
+                GUI.backgroundColor = new Color(.95f, .76f, 0, .95f);
+                if (GUI.Button(new Rect(430 - 35, cy4 - ch4 / 2, 70, ch4), "CRAFT", new GUIStyle(btnStyle) { fontSize = 12 }) && !touchDevice) wantCraft = true;
+                GUI.backgroundColor = new Color(1f, 1f, 1f, .18f);
+                if (GUI.Button(new Rect(525 - 52, cy4 - ch4 / 2, 105, ch4), "", new GUIStyle(btnStyle)) && !touchDevice) bimOpen = !bimOpen;
+                GUI.backgroundColor = Color.white;
+                for (int k = 0; k < BIM_TYPES.Length; k++) {
+                    GUI.color = sel == k ? new Color(1f, .85f, .25f, 1f) : new Color(1f, 1f, 1f, .30f);
+                    GUI.DrawTexture(new Rect(525 - 52 + 10 + k * 18, cy4 - 15, 12, 10), white);
+                }
+                GUI.color = Color.white;
+                GUI.Label(new Rect(525 - 52, cy4 + 2, 105, 18), "BIM SELECT", new GUIStyle(btnStyle) { fontSize = 12, alignment = TextAnchor.MiddleCenter });
+                float thw = 104f, thh = 58f, thx = 585f, thy = cy4 - thh / 2;
+                GUI.backgroundColor = new Color(.95f, .76f, 0, .92f);
+                if (GUI.Button(new Rect(thx, thy, thw, thh), "", new GUIStyle(btnStyle)) && !touchDevice) wantThrow = true;
+                GUI.backgroundColor = Color.white;
+                GUI.Label(new Rect(thx + 4, thy + 4, thw - 8, 18), "THROW", new GUIStyle(btnStyle) { fontSize = 14, alignment = TextAnchor.MiddleCenter });
+                GUI.color = BIM_COL[sel]; GUI.DrawTexture(new Rect(thx + thw / 2 - 12, thy + 26, 24, 24), bombTex);
+                GUI.color = Color.white;
+                if (bimOpen) { // slot picker (tap only): sets the selection the next input tick sends
+                    float lx = 525 - 165, ly = cy4 - ch4 / 2 - 78;
+                    GUI.color = new Color(.02f, .10f, .05f, .95f);
+                    GUI.DrawTexture(new Rect(lx, ly, 330, 74), white);
+                    GUI.color = Color.white;
+                    GUI.Label(new Rect(lx, ly + 2, 330, 14), "BIM SELECT", new GUIStyle(ctr9));
+                    for (int k = 0; k < BIM_TYPES.Length; k++) {
+                        float sx2 = lx + 10 + k * 62;
+                        GUI.backgroundColor = sel == k ? new Color(.95f, .76f, 0, .85f) : new Color(1f, 1f, 1f, .16f);
+                        if (GUI.Button(new Rect(sx2, ly + 18, 56, 48), "", new GUIStyle(btnStyle))) { sel = k; bimOpen = false; }
+                        GUI.backgroundColor = Color.white;
+                        GUI.color = BIM_COL[k]; GUI.DrawTexture(new Rect(sx2 + 15, ly + 22, 26, 26), bombTex);
+                        GUI.color = Color.white;
+                        GUI.Label(new Rect(sx2, ly + 48, 56, 14), BIM_LABEL[k], new GUIStyle(ctr9));
+                    }
+                }
+            }
+            if (me != null) me.sel = sel;
+            clientSel = sel;
+
+            {   // Move + Camera pads: the touch handler already drives them, the rings are what was missing
+                void Pad(Vector2 c, float r) {
+                    float cxp = c.x, cyp = H - c.y;
+                    GUI.color = new Color(.10f, .11f, .12f, .72f);
+                    GUI.DrawTexture(new Rect(cxp - r, cyp - r, r * 2, r * 2), circleTex);
+                    GUI.color = new Color(.78f, .80f, .82f, .85f);
+                    GUI.DrawTexture(new Rect(cxp - r, cyp - r, r * 2, r * 2), ringTex);
+                    GUI.color = new Color(.22f, .24f, .26f, .95f);
+                    GUI.DrawTexture(new Rect(cxp - r * .42f, cyp - r * .42f, r * .84f, r * .84f), circleTex);
+                    GUI.color = Color.white;
+                }
+                Pad(MOVE_PAD, 79f);
+                Pad(CAM_PAD, 66f);
+                GUI.color = new Color(1, 1, 1, .5f);
+                GUI.DrawTexture(new Rect(MOVE_PAD.x - 38, H - MOVE_PAD.y - 38, 76, 76), circleTex);
+                GUI.DrawTexture(new Rect(CAM_PAD.x - 30, H - CAM_PAD.y - 30, 60, 60), circleTex);
+                GUI.color = Color.white;
+                GUI.Label(new Rect(MOVE_PAD.x - 38, H - MOVE_PAD.y - 12, 76, 24), "Move", ctr);
+                GUI.Label(new Rect(CAM_PAD.x - 44, H - CAM_PAD.y - 12, 88, 24), "Camera", ctr);
+                if (stickOn) {
+                    GUI.color = new Color(1, 1, 1, .30f);
+                    GUI.DrawTexture(new Rect(stickOrigin.x - 36, H - stickOrigin.y - 36, 72, 72), ringTex);
+                    GUI.color = new Color(1, 1, 1, .88f);
+                    GUI.DrawTexture(new Rect(stickOrigin.x + stick.x * STICK_KNOB - 17, H - (stickOrigin.y + stick.y * STICK_KNOB) - 17, 34, 34), circleTex);
+                    GUI.color = Color.white;
+                }
+                if (camFinger >= 0) {
+                    GUI.color = new Color(1, 1, 1, .8f);
+                    GUI.DrawTexture(new Rect(CAM_PAD.x + camKnob.x - 14, H - (CAM_PAD.y + camKnob.y) - 14, 28, 28), circleTex);
+                    GUI.color = Color.white;
+                }
+            }
+
+            {   // net debug (my instrumentation): proves snapshots arrive and which slot this tab owns
+                var ds = new GUIStyle(tiny) { fontStyle = FontStyle.Bold };
+                ds.normal.textColor = new Color(.7f, 1f, .8f);
+                GUI.color = new Color(0, 0, 0, .5f); GUI.DrawTexture(new Rect(4, 40, 330, 16), white); GUI.color = Color.white;
+                GUI.Label(new Rect(6, 41, 330, 15), $"net slot {myNetId} snaps {clientSnaps} ents {(lastSnap != null ? lastSnap.ents.Count : 0)} sel {sel}", ds);
+            }
         }
 
         Texture2D MakeBomb() { // small bomb silhouette used on the round switch and the item box (no text label)
