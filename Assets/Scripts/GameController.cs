@@ -97,6 +97,8 @@ namespace BlastIsland {
         public float hp = 100, throwCd, dodgeCd, dodgeT, channel, kdT;
         public float stam = 1f;     // per-player stamina: p0 and every net-driven human; bots do not drain
         public int chips, cdata, mat; // client view only: values copied from the snapshot so the HUD can draw them
+        public int b0, b1, b2, b3;    // client view only: per-BIM counts from the snapshot
+        public bool vis;              // client view only: this enemy is revealed to the radar right now
         public bool alive = true, grounded, isBot;
         public int sel;
         public BotBrain brain;
@@ -2257,6 +2259,10 @@ namespace BlastIsland {
                     x = e.pos.x, y = e.pos.y, z = e.pos.z, ry = e.go.transform.eulerAngles.y,
                     hp = Mathf.Max(0, (int)e.hp), chips = st.chips, cdata = st.cdata, mat = st.materials, stam = Mathf.Clamp01(e.stam),
                     alive = e.alive, crowned = e.id == crowned,
+                    vis = e.id == "p0" || (revealed.TryGetValue(e.id, out float ru) && core.time < ru)
+                          || (ents[0].style == "finder" && Vector3.Distance(e.pos, ents[0].pos) < 20f),
+                    b0 = core.BimCount(e.id, BIM_TYPES[0]), b1 = core.BimCount(e.id, BIM_TYPES[1]),
+                    b2 = core.BimCount(e.id, BIM_TYPES[2]), b3 = core.BimCount(e.id, BIM_TYPES[3]),
                     anim = new Vector3(e.vel.x, 0, e.vel.z).magnitude > .8f ? "walk" : "idle",
                 });
             }
@@ -2322,6 +2328,7 @@ namespace BlastIsland {
                 v.vel = new Vector3(es.x, es.y, es.z); // lerp target (client mode only)
                 v.go.transform.rotation = Quaternion.Euler(0, es.ry, 0);
                 v.alive = es.alive; v.hp = es.hp; v.stam = es.stam; v.chips = es.chips; v.cdata = es.cdata; v.mat = es.mat;
+                v.vis = es.vis; v.b0 = es.b0; v.b1 = es.b1; v.b2 = es.b2; v.b3 = es.b3;
                 v.go.SetActive(es.alive);
                 v.crown.SetActive(es.crowned && es.alive);
             }
@@ -3363,6 +3370,10 @@ namespace BlastIsland {
             var ctr9 = new GUIStyle(ctr) { fontSize = 9 };
             var hdrStyle = new GUIStyle(tiny) { fontStyle = FontStyle.Bold };
             hdrStyle.normal.textColor = Color.white;
+            int BimCnt(int k) { // own per-BIM count from the snapshot; -1 means "not limited" (the timer bomb)
+                if (me == null || k < 1) return -1;
+                return k == 1 ? me.b1 : k == 2 ? me.b2 : me.b3;
+            }
 
             // TIME: same plate, same type, same place as the host panel
             GUI.color = new Color(.05f, .08f, .07f, .78f); GUI.DrawTexture(new Rect(19, 3, 52, 17), white);
@@ -3423,6 +3434,42 @@ namespace BlastIsland {
                 }
             }
 
+            // minimap: the host's circle, same geometry, drawn from the snapshot so a joiner can read the island
+            {
+                float ms = 121, mx0 = 809.5f, my0 = 14.5f, sc = ms / ARENA;
+                float mcx = mx0 + ms / 2, mcy = my0 + ms / 2;
+                bool InMap(float x, float y) { float dx = x - mcx, dy = y - mcy; return dx * dx + dy * dy < (ms / 2 - 3) * (ms / 2 - 3); }
+                GUI.color = new Color(.07f, .14f, .06f, .9f);
+                GUI.DrawTexture(new Rect(mx0, my0, ms, ms), circleTex);
+                GUI.color = new Color(.35f, .4f, .45f);
+                foreach (var o in obstacles) {
+                    float ox = mcx + o.center.x * sc, oy = mcy + o.center.z * sc;
+                    if (InMap(ox, oy)) GUI.DrawTexture(new Rect(ox - o.extents.x * sc, oy - o.extents.z * sc, o.extents.x * 2 * sc, o.extents.z * 2 * sc), white);
+                }
+                Dot(mcx + towerPos.x * sc, mcy + towerPos.z * sc, 5, GOLD);
+                foreach (var e in ents) {
+                    if (!e.alive) continue;
+                    bool mine = e.id == myNetId;
+                    if (!mine && !e.vis) continue; // an enemy shows only once the radar has revealed it
+                    float ex2 = mcx + e.pos.x * sc, ey2 = mcy + e.pos.z * sc;
+                    if (!InMap(ex2, ey2)) continue;
+                    Dot(ex2, ey2, mine ? 4 : 3, mine ? Color.white : new Color(1f, .3f, .25f));
+                }
+                GUI.color = new Color(.45f, 1f, .8f, .8f); // holo ring frame
+                GUI.DrawTexture(new Rect(mx0 - 1, my0 - 1, ms + 2, ms + 2), ringTex);
+                GUI.color = new Color(.80f, .95f, .88f, .85f);
+                for (int k = 0; k < 12; k++) { // tick marks around the ring, same as the host
+                    float a2 = k * Mathf.PI / 6f;
+                    float tx2 = mcx + Mathf.Cos(a2) * (ms / 2f - 5f), ty2 = mcy + Mathf.Sin(a2) * (ms / 2f - 5f);
+                    GUI.DrawTexture(new Rect(tx2 - 2, ty2 - 2, 4, 4), white);
+                }
+                GUI.color = new Color(0, 0, 0, .55f); GUI.DrawTexture(new Rect(mcx - 11, my0 + 1, 22, 20), white); GUI.color = Color.white;
+                var ns = new GUIStyle(small) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+                ns.normal.textColor = new Color(.70f, 1f, .90f);
+                GUI.Label(new Rect(mcx - 11, my0 + 1, 22, 20), "N", ns);
+                GUI.color = Color.white;
+            }
+
             // kill feed: latest banner plus two history lines, same place as the host
             if (feed.Count > 0) {
                 GUI.color = new Color(.02f, .1f, .05f, .85f);
@@ -3455,7 +3502,8 @@ namespace BlastIsland {
                 GUI.color = Color.white;
                 if (GUI.Button(new Rect(bx - 24, by - 24, 48, 48), "", GUIStyle.none) && !touchDevice) sel = (sel + 1) % BIM_TYPES.Length;
                 var yl = new GUIStyle(ctr9); yl.normal.textColor = new Color(1f, .85f, .25f, 1f);
-                GUI.Label(new Rect(bx - 26, by + 18, 52, 14), BIM_LABEL[sel], yl);
+                int selCnt2 = BimCnt(sel);
+                GUI.Label(new Rect(bx - 26, by + 18, 52, 14), BIM_LABEL[sel] + (selCnt2 < 0 ? " x5" : selCnt2 > 0 ? " x" + selCnt2 : " -"), yl);
             }
             {   // bottom cluster: MAT, CRAFT, BIM SELECT with four slot pips, THROW
                 float cy4 = 504, ch4 = 49;
@@ -3479,8 +3527,15 @@ namespace BlastIsland {
                 if (GUI.Button(new Rect(thx, thy, thw, thh), "", new GUIStyle(btnStyle)) && !touchDevice) wantThrow = true;
                 GUI.backgroundColor = Color.white;
                 GUI.Label(new Rect(thx + 4, thy + 4, thw - 8, 18), "THROW", new GUIStyle(btnStyle) { fontSize = 14, alignment = TextAnchor.MiddleCenter });
-                GUI.color = BIM_COL[sel]; GUI.DrawTexture(new Rect(thx + thw / 2 - 12, thy + 26, 24, 24), bombTex);
+                int selCnt = BimCnt(sel);
+                GUI.color = BIM_COL[sel]; GUI.DrawTexture(new Rect(thx + thw / 2 - 26, thy + 25, 24, 24), bombTex);
                 GUI.color = Color.white;
+                if (selCnt < 0 || selCnt > 0) {
+                    var ibs = new GUIStyle(ctr9); ibs.normal.textColor = new Color(1f, .85f, .25f, 1f);
+                    GUI.Label(new Rect(thx + thw / 2 + 2, thy + 31, 34, 14), selCnt < 0 ? "x5" : "x" + selCnt, ibs);
+                } else {
+                    GUI.Label(new Rect(thx + 30, thy + 31, 44, 16), "Empty", new GUIStyle(ctr9));
+                }
                 if (bimOpen) { // slot picker (tap only): sets the selection the next input tick sends
                     float lx = 525 - 165, ly = cy4 - ch4 / 2 - 78;
                     GUI.color = new Color(.02f, .10f, .05f, .95f);
@@ -3494,7 +3549,8 @@ namespace BlastIsland {
                         GUI.backgroundColor = Color.white;
                         GUI.color = BIM_COL[k]; GUI.DrawTexture(new Rect(sx2 + 15, ly + 22, 26, 26), bombTex);
                         GUI.color = Color.white;
-                        GUI.Label(new Rect(sx2, ly + 48, 56, 14), BIM_LABEL[k], new GUIStyle(ctr9));
+                        int kc = BimCnt(k);
+                        GUI.Label(new Rect(sx2, ly + 48, 56, 14), BIM_LABEL[k] + (kc < 0 ? "" : kc > 0 ? " x" + kc : " -"), new GUIStyle(ctr9));
                     }
                 }
             }

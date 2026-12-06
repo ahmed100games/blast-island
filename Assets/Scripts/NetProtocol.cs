@@ -32,6 +32,8 @@ namespace BlastIsland.Net {
         public int hp, chips, cdata, mat;
         public float stam;               // stamina 0..1 (client HUD bar; per player since 2026-12-06)
         public bool alive, crowned;
+        public bool vis;                 // revealed to the radar (or inside the finder passive): the client minimap shows only these enemies
+        public int b0, b1, b2, b3;       // per-BIM inventory, so a joiner's HUD can show its own counts instead of guessing
         public string anim;              // "idle" | "walk" (drives CharAnimDriver-equivalent on remotes)
     }
     [Serializable] public class BimState { public int id; public string type; public float x, y, z; public bool placed; }
