@@ -8,10 +8,12 @@ mergeInto(LibraryManager.library, {
       var url = UTF8ToString(urlPtr);
       var ws = new WebSocket(url);
       st.ws = ws; st.open = false; st.failed = false; st.queue = [];
-      ws.onopen = function () { st.open = true; };
-      ws.onerror = function () { st.failed = true; };
-      ws.onclose = function () { st.open = false; };
-      ws.onmessage = function (ev) { if (typeof ev.data === "string") st.queue.push(ev.data); };
+      // every handler checks that this is still the current socket, so a late event from a
+      // socket we already replaced cannot flip the state of the new one
+      ws.onopen = function () { if (st.ws === ws) st.open = true; };
+      ws.onerror = function () { if (st.ws === ws) st.failed = true; };
+      ws.onclose = function () { if (st.ws === ws) st.open = false; };
+      ws.onmessage = function (ev) { if (st.ws === ws && typeof ev.data === "string") st.queue.push(ev.data); };
     } catch (e) { st.failed = true; }
   },
 

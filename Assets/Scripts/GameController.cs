@@ -258,12 +258,35 @@ namespace BlastIsland {
         string roomCode = "", joinCodeInput = "", roomError = ""; // online room UI state
         bool roomHost, netClient, botsOn = true;   // roomHost: this tab runs the match; netClient: this tab only sends input
         const int ROOM_MAX = 4;                    // 4 slots, per the lobby spec
-        public const string RELAY_URL = "wss://blast-island.ahmed100alkholy.workers.dev/ws";
+        // ?relay=<host> on the page URL points the build at another relay (a scratch worker),
+        // so a test page never has to talk to the live relay.
+        static string relayUrlCache;
+        public static string RELAY_URL {
+            get {
+                if (relayUrlCache == null) relayUrlCache = ResolveRelayUrl();
+                return relayUrlCache;
+            }
+        }
+        static string ResolveRelayUrl() {
+            const string Fallback = "wss://blast-island.ahmed100alkholy.workers.dev/ws";
+            string url = Application.absoluteURL;
+            if (string.IsNullOrEmpty(url)) return Fallback;
+            int q = url.IndexOf("relay=", StringComparison.Ordinal);
+            if (q < 0) return Fallback;
+            int start = q + 6, end = url.IndexOf('&', start);
+            string v = end < 0 ? url.Substring(start) : url.Substring(start, end - start);
+            if (string.IsNullOrEmpty(v)) return Fallback;
+            if (v.StartsWith("wss://") || v.StartsWith("ws://")) return v.EndsWith("/ws") ? v : v.TrimEnd('/') + "/ws";
+            return "wss://" + v + "/ws";
+        }
         float joinResendT;
         bool roomCreate, roomSent; // the socket opens after Connect, so create/join waits for it
         float roomRetryT;          // socket-drop reconnect timer on the room screen
         int roomRetries;           // consecutive reconnect attempts
         bool roomRejoin;           // this reconnect should reclaim/join the code we already had
+        float roomRejoinT;         // how long we have waited for the relay to give the old code back
+        float roomNoticeT;         // how long the "room expired" notice stays on the room screen
+        float roomResendT;         // retry timer for taking a seat on the current socket
         int joinsSeated; string lastSeated = ""; int framesSeen; string lastKind = ""; int msgsSeen; // room debug line (my instrumentation, not game data)
         int tick, clientTick; float tickAcc, inputAcc;
         readonly List<string> netFeed = new();     // server: feed lines not yet broadcast
@@ -2178,6 +2201,7 @@ namespace BlastIsland {
 
         // ================= Phase 2: authoritative server mode =================
         void ServerUpdate() {
+            if (ws == null) return; // a reconnect can take the transport away mid-frame; no sim without one
             ws.DropDead();
             foreach (var c in ws.Snapshot()) {
                 foreach (var msg in ws.Drain(c)) {
@@ -2645,7 +2669,12 @@ namespace BlastIsland {
             hurtFlashT = Mathf.Max(0, hurtFlashT - Time.unscaledDeltaTime * 1.5f); // damage vignette fade
             blastOrangeT = Mathf.Max(0, blastOrangeT - Time.unscaledDeltaTime * 1.6f); // orange wash fade
             if (SERVER) { ServerUpdate(); return; }
-            if (roomHost && relayHost != null) { relayHost.Pump(); ServerUpdate(); return; } // browser host: same authoritative loop over the relay
+            if (roomHost) { // browser host: same authoritative loop over the relay
+                if (relayHost != null) relayHost.Pump(); else if (relay != null) relay.Pump(); // before the room is confirmed there is no RelayServer yet
+                if (phase == "room") RoomUpdate();   // the room screen owns the reconnect
+                if (ws != null) ServerUpdate();       // RoomUpdate can drop the transport; never dereference it blind
+                return;
+            }
             if (relay != null) relay.Pump();                                               // room member: refresh membership + queue game frames
             if (phase == "room") { RoomUpdate(); return; }
             if (phase == "wait") { PollWelcome(); return; }
@@ -3702,9 +3731,17 @@ namespace BlastIsland {
         // Runs while the room screen is up: room code, membership, and (for a joiner) the welcome that starts play.
         void RoomUpdate() {
             if (relay == null) { phase = "menu"; return; }
+            if (roomNoticeT > 0f) roomNoticeT -= Time.unscaledDeltaTime;
             if (!string.IsNullOrEmpty(relay.LastError)) {
-                if (relay.LastError == "room_closed") { LeaveRoom(); roomError = "ROOM CLOSED"; return; }
-                roomError = relay.LastError.ToUpperInvariant().Replace('_', ' '); relay.LastError = null;
+                string err = relay.LastError; relay.LastError = null; // read once: the branches below must not re-deref it
+                if (err == "room_closed") { LeaveRoom(); roomError = "ROOM CLOSED"; return; }
+                // the relay no longer has our code (it restarted or the grace window ran out):
+                // the host opens a fresh room instead of sitting on a dead code
+                if (err == "no_such_room" && roomHost) {
+                    roomCode = ""; roomCreate = true; roomRejoin = false; roomRejoinT = 0f; roomResendT = 0f;
+                    roomError = "ROOM EXPIRED - NEW CODE";
+                } else if (err == "no_such_room") { LeaveRoom(); roomError = "ROOM CLOSED"; return; }
+                else roomError = err.ToUpperInvariant().Replace('_', ' ');
             }
             // A socket that closes (tab reload, Worker restart, network blip) used to end the
             // room screen. Reconnect and take the same seat back instead: the host reclaims its
@@ -3724,16 +3761,31 @@ namespace BlastIsland {
                 }
                 return;
             }
-            if (!roomSent) { // BI_Send drops frames until the socket is open
+            // Seat ourselves, and keep asking until the relay confirms a code. A socket that came
+            // back after a drop carries no room, so this is what retakes the seat; it also covers
+            // the first create/join, since BI_Send drops frames until the socket is open.
+            if (relay.Code == null) {
                 roomSent = true;
-                if (roomRejoin && !string.IsNullOrEmpty(roomCode)) {
-                    roomRejoin = false;
-                    if (roomHost) relay.Reclaim(roomCode);
-                    else { pendingJoin = JsonUtility.ToJson(new Net.JoinMsg { name = "YOU", style = "finder" }); joinResendT = .8f; relay.Join(roomCode); }
-                } else if (roomCreate) relay.Create(); else relay.Join(roomCode);
+                roomResendT -= Time.unscaledDeltaTime;
+                if (roomResendT <= 0f) {
+                    roomResendT = 1.5f;
+                    if (!string.IsNullOrEmpty(roomCode)) {
+                        if (roomHost) relay.Reclaim(roomCode);
+                        else { pendingJoin = JsonUtility.ToJson(new Net.JoinMsg { name = "YOU", style = "finder" }); joinResendT = .8f; relay.Join(roomCode); }
+                    } else if (roomCreate) relay.Create();
+                }
+                // a reclaim the relay never answers means the room is gone: stop showing a dead code
+                if (roomHost && roomRejoin && !string.IsNullOrEmpty(roomCode)) {
+                    roomRejoinT += Time.unscaledDeltaTime;
+                    if (roomRejoinT > 12f) {
+                        roomRejoin = false; roomRejoinT = 0f; roomCode = ""; roomCreate = true; roomResendT = 0f;
+                        roomError = "ROOM EXPIRED - NEW CODE";
+                    }
+                }
             }
             if (relay.Code != null) {
-                roomCode = relay.Code; roomRetries = 0;
+                if (roomCode != relay.Code && roomError == "ROOM EXPIRED - NEW CODE") roomNoticeT = 8f; // a fresh code after a lost room: say so for a moment
+                roomCode = relay.Code; roomRetries = 0; roomRejoin = false; roomRejoinT = 0f;
                 if (roomHost && relayHost == null) { relayHost = new Net.RelayServer(relay); ws = relayHost; }
             }
             if (!roomHost) { // joiner: keep asking to be seated until the host seats us
@@ -3784,11 +3836,15 @@ namespace BlastIsland {
             GUI.color = Color.white;
             var cs = new GUIStyle(mid) { alignment = TextAnchor.MiddleCenter };
             var codeStyle = new GUIStyle(titleStyle) { fontSize = 64 };
-            string shown = string.IsNullOrEmpty(roomCode) ? "----" : roomCode;
+            // only a room the relay has confirmed is presented as a room: after a drop the code hides
+            // until the relay hands it back, so the screen can never look healthy on a room that is gone
+            bool live = relay != null && relay.Connected && relay.Code != null;
+            bool hasCode = live && !string.IsNullOrEmpty(roomCode);
+            string shown = hasCode ? roomCode : "----";
             GUI.color = new Color(1f, .86f, .32f);
             GUI.Label(new Rect(0, H * .16f, W, 74), shown, codeStyle);
             GUI.color = Color.white;
-            GUI.Label(new Rect(0, H * .16f + 76f, W, 22), string.IsNullOrEmpty(roomCode) ? "talking to the relay..." : "share this code - friends type it on JOIN ROOM", cs);
+            GUI.Label(new Rect(0, H * .16f + 76f, W, 22), hasCode ? "share this code - friends type it on JOIN ROOM" : (roomHost ? "reconnecting to the relay - the code comes back when it answers" : "talking to the relay..."), cs);
             // four slots
             float sy = H * .38f, sh = 40f;
             int peers = relay != null ? relay.Peers.Count : 0;
@@ -3807,15 +3863,17 @@ namespace BlastIsland {
             if (roomHost) {
                 GUI.backgroundColor = botsOn ? new Color(.16f, .62f, .42f, .9f) : new Color(1f, 1f, 1f, .2f);
                 if (GUI.Button(new Rect(W * .5f - 250, H * .80f, 230, 52), "BOTS: " + (botsOn ? "ON" : "OFF"), bs)) botsOn = !botsOn;
-                GUI.backgroundColor = new Color(1f, .78f, .25f, .95f);
-                if (GUI.Button(new Rect(W * .5f + 10, H * .80f, 230, 52), "START", bs)) StartRoomMatch();
+                bool canStart = live; // no START on a room the relay is not confirming
+                GUI.backgroundColor = canStart ? new Color(1f, .78f, .25f, .95f) : new Color(1f, 1f, 1f, .2f);
+                if (GUI.Button(new Rect(W * .5f + 10, H * .80f, 230, 52), "START", bs) && canStart) StartRoomMatch();
             } else {
                 GUI.Label(new Rect(0, H * .78f, W, 26), peers == 0 ? "waiting for the host..." : "waiting for the host to start...", cs);
             }
             GUI.backgroundColor = new Color(1f, .5f, .35f, .9f);
             if (GUI.Button(new Rect(W - 170, 14, 150, 44), "LEAVE", bs)) LeaveRoom();
             GUI.backgroundColor = Color.white;
-            if (!string.IsNullOrEmpty(roomError)) {
+            bool showError = !string.IsNullOrEmpty(roomError) && (roomError != "ROOM EXPIRED - NEW CODE" || roomNoticeT > 0f);
+            if (showError) {
                 var es = new GUIStyle(small) { alignment = TextAnchor.MiddleCenter };
                 es.normal.textColor = new Color(1f, .55f, .45f);
                 GUI.Label(new Rect(0, H * .90f, W, 20), roomError, es);
@@ -3824,8 +3882,8 @@ namespace BlastIsland {
                 var ds = new GUIStyle(tiny) { alignment = TextAnchor.MiddleCenter };
                 ds.normal.textColor = new Color(.6f, 1f, .75f, .9f);
                 string dbg = roomHost
-                    ? $"net slot {relay.MySlot} peers {relay.Peers.Count} joins {joinsSeated} last {lastSeated}"
-                    : $"net slot {relay.MySlot} frames {framesSeen}";
+                    ? $"net slot {(relay != null ? relay.MySlot : 0)} peers {(relay != null ? relay.Peers.Count : 0)} joins {joinsSeated} last {lastSeated}"
+                    : $"net slot {(relay != null ? relay.MySlot : 0)} frames {framesSeen}";
                 GUI.Label(new Rect(0, H * .94f, W, 18), dbg, ds);
             }
         }
