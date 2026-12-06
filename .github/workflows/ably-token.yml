@@ -1,0 +1,50 @@
+name: ably-token
+
+# Mints a short-lived Ably token and publishes it as a static file on the Pages
+# site. The game fetches it at start (authUrl: ably-token.json) and never holds
+# the API key. The key itself lives only in the ABLY_KEY repo secret.
+on:
+  schedule:
+    - cron: "7 */3 * * *"   # every 3 hours, off the hour to avoid the rush
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ably-token
+  cancel-in-progress: false
+
+jobs:
+  mint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mint token
+        env:
+          ABLY_KEY: ${{ secrets.ABLY_KEY }}
+        run: |
+          set -euo pipefail
+          KEY_NAME="${ABLY_KEY%%:*}"
+          KEY_SECRET="${ABLY_KEY#*:}"
+          TTL_MS=$(( 6 * 3600 * 1000 ))
+          CAP='{"blast:*":["publish","subscribe","presence"]}'
+          code=$(curl -sS -o /tmp/token.json -w '%{http_code}' \
+            -u "$KEY_NAME:$KEY_SECRET" \
+            -X POST "https://rest.ably.io/keys/$KEY_NAME/requestToken" \
+            -H "Content-Type: application/json" \
+            -d "{\"ttl\":$TTL_MS,\"capability\":$(jq -Rn --arg c "$CAP" '$c')}")
+          if [ "$code" != "200" ]; then echo "token request failed: $code"; cat /tmp/token.json; exit 1; fi
+          jq -e '.token' /tmp/token.json > /dev/null
+          jq '{token: .token, expires: .expires, issued: .issued}' /tmp/token.json > docs/ably-token.json
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          git config user.name "ably-token-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add docs/ably-token.json
+          if git diff --cached --quiet; then echo "token unchanged"; exit 0; fi
+          git commit -m "Refresh Ably token"
+          git push
