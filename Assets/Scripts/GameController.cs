@@ -521,6 +521,19 @@ namespace BlastIsland {
                     else if (mf.name.Contains("Tree") || mf.name.Contains("Pine")) trees++;
                 }
                 Debug.Log("BUILD_WORLD_COMPLETE palms=" + palms + " trees=" + trees + " renderers=" + FindObjectsOfType<Renderer>().Length);
+                {   // renderers, distinct materials, and a draw-call estimate (one per distinct material+mesh pair)
+                    var mats = new System.Collections.Generic.HashSet<Material>();
+                    var pairs = new System.Collections.Generic.HashSet<string>();
+                    var rends = FindObjectsOfType<Renderer>();
+                    worldRenderers = rends.Length;
+                    foreach (var r in rends) {
+                        var m = r.sharedMaterial; if (m != null) mats.Add(m);
+                        var mf = r.GetComponent<MeshFilter>();
+                        pairs.Add((m != null ? m.GetInstanceID() : 0) + ":" + (mf != null && mf.sharedMesh != null ? mf.sharedMesh.GetInstanceID() : 0));
+                    }
+                    worldMats = mats.Count; worldDrawEst = pairs.Count;
+                    Debug.Log("WORLD_COST renderers=" + worldRenderers + " materials=" + worldMats + " drawEstimate=" + worldDrawEst);
+                }
                 AuditColliders();
             } catch (System.Exception e) {
                 Debug.Log("BUILD_WORLD_FAILED " + e.GetType().Name + " " + e.Message);
@@ -747,6 +760,49 @@ namespace BlastIsland {
                 obstacles.Add(new Bounds(new Vector3(x, s / 2, z), new Vector3(s + 1, s, s + 1)));
             }
 
+            // Contact shadows: soft dark ellipses under every tree and rock, merged into ONE mesh so the whole island
+            // costs a single draw call. Real-time shadow casting from the canopy was the biggest frame cost, so ground
+            // contact is faked instead: it is what stops props from looking pasted onto the grass.
+            if (Application.absoluteURL == null || !Application.absoluteURL.Contains("shadows=0")) {
+                var sv = new System.Collections.Generic.List<Vector3>();
+                var st2 = new System.Collections.Generic.List<int>();
+                var sc = new System.Collections.Generic.List<Color>();
+                foreach (var np in natureProps) {
+                    if (np.go == null) continue;
+                    var b = WorldBounds(np.go);
+                    float rx = Mathf.Clamp(b.size.x * .62f, .9f, 7f), rz = Mathf.Clamp(b.size.z * .62f, .9f, 7f);
+                    Vector3 c0 = new Vector3(b.center.x, GroundH(b.center.x, b.center.z) + .12f, b.center.z);
+                    float a = np.kind == "tree" ? .30f : .24f;
+                    int start = sv.Count; const int SEG = 12;
+                    sv.Add(c0); sc.Add(new Color(0, 0, 0, a));
+                    for (int i = 0; i <= SEG; i++) {
+                        float ang = i / (float)SEG * Mathf.PI * 2f;
+                        var pp = c0 + new Vector3(Mathf.Cos(ang) * rx, 0, Mathf.Sin(ang) * rz);
+                        sv.Add(pp); sc.Add(new Color(0, 0, 0, 0));
+                    }
+                    for (int i = 1; i <= SEG; i++) { st2.Add(start); st2.Add(start + i); st2.Add(start + i + 1); }
+                }
+                if (sv.Count > 0) {
+                    var mesh = new Mesh { name = "ContactShadows" };
+                    mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                    mesh.SetVertices(sv); mesh.SetTriangles(st2, 0); mesh.SetColors(sc); mesh.RecalculateBounds();
+                    var sg = new GameObject("ContactShadows");
+                    sg.AddComponent<MeshFilter>().sharedMesh = mesh;
+                    var smr = sg.AddComponent<MeshRenderer>();
+                    // Own shader from Resources: unlit, vertex-colour alpha, ZWrite off, depth-offset so it never
+                    // z-fights the terrain. Shader.Find alone came back usable but the effect never appeared on
+                    // screen (2026-12-06: +1 renderer, +1 material, +1 draw, zero pixels changed), so the shader
+                    // now ships in Resources and the depth handling is explicit.
+                    var shd = Resources.Load<Shader>("ContactShadow");
+                    if (shd == null) shd = Shader.Find("BlastIsland/ContactShadow");
+                    if (shd == null) shd = Shader.Find("Sprites/Default");
+                    smr.sharedMaterial = shd != null ? new Material(shd) : MatW(new Color(0, 0, 0, .3f));
+                    smr.sharedMaterial.renderQueue = 4000; // DIAG
+                    smr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; smr.receiveShadows = false;
+                    Debug.Log("CONTACT_SHADOW verts=" + sv.Count + " tris=" + (st2.Count / 3) + " shader=" + (shd == null ? "NULL" : shd.name) + " mat=" + (smr.sharedMaterial == null ? "NULL" : smr.sharedMaterial.shader.name) + " bounds=" + mesh.bounds.center.ToString("F1") + " " + mesh.bounds.size.ToString("F1"));
+                }
+            }
+
             // Concrete ruins clusters (footage: the island has ruined buildings among the jungle)
             RuinsCluster(15, -14, 20);
             RuinsCluster(-16, 10, -35);
@@ -881,6 +937,10 @@ namespace BlastIsland {
         static readonly string[] MEGA_TREE_NAMES = { "PalmTree_1", "PalmTree_2", "CommonTree_2", "CommonTree_3" }; // tropical palms + broadleaf canopy mix
         // Poly Haven photoreal CC0 scans (decimated locally) - the realistic foliage pass
         static bool NATURE_REAL = false;
+        // World cost readout (my instrumentation): what the island actually costs to draw, so a look change can be
+        // measured instead of argued about. Drawn only when the page carries ?stats=1.
+        int worldRenderers, worldMats, worldDrawEst;
+        static bool SHOW_STATS { get { try { return Application.absoluteURL != null && Application.absoluteURL.Contains("stats=1"); } catch { return false; } } }
         static readonly string[] REAL_TREE_NAMES = { "island_tree_02", "quiver_tree_01" }; // searsia dropped: its leaf textures carry no alpha, so it renders as an opaque blob
         static readonly string[] REAL_ROCK_NAMES = { "boulder_01", "rock_moss_set_01", "rock_moss_set_02" };
         static readonly string[] REAL_BUSH_NAMES = { "shrub_01", "fern_02", "tree_stump_01" };
@@ -3678,6 +3738,12 @@ namespace BlastIsland {
         // Entry screen (Ahmed 2026-12-05: clear, almost no text, one obvious way in). Title, one large PLAY, one help icon.
         void DrawHome() {
             float W = VW, H = VH;
+            if (SHOW_STATS) { // ?stats=1: what the world costs to draw (my instrumentation)
+                var ws = new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold };
+                ws.normal.textColor = new Color(.55f, 1f, .8f);
+                GUI.color = new Color(0, 0, 0, .6f); GUI.DrawTexture(new Rect(8, 8, 300, 22), white); GUI.color = Color.white;
+                GUI.Label(new Rect(12, 9, 300, 20), "renderers " + worldRenderers + "  materials " + worldMats + "  draws~" + worldDrawEst, ws);
+            }
             GUI.color = new Color(.01f, .05f, .02f, .5f);
             GUI.DrawTexture(new Rect(0, 0, W, H), white);
             GUI.color = THEME_ACCENT;
