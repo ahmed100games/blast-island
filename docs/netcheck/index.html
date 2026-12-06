@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Network check</title>
+<style>
+  body{font-family:system-ui,-apple-system,sans-serif;background:#111;color:#eee;margin:0;padding:28px 22px;font-size:21px}
+  h1{font-size:20px;font-weight:600;color:#9ca3af;margin:0 0 18px}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid #2a2a2a}
+  .ok{color:#4ade80;font-weight:600}
+  .bad{color:#f87171;font-weight:600}
+  .wait{color:#9ca3af}
+  p.legend{font-size:13px;color:#6b7280;margin-top:22px}
+</style>
+</head>
+<body>
+<h1>Network check</h1>
+<div class="row"><span>Ably</span><span id="a" class="wait">testing</span></div>
+<div class="row"><span>Supabase</span><span id="s" class="wait">testing</span></div>
+<div class="row"><span>MQTT</span><span id="m" class="wait">testing</span></div>
+<p class="legend">green = your network let the connection through</p>
+<script>
+function mark(id, ok){
+  var e = document.getElementById(id);
+  e.textContent = ok ? 'connected' : 'failed';
+  e.className = ok ? 'ok' : 'bad';
+}
+function wss(url, timeout){
+  return new Promise(function(res){
+    var done = false, ws;
+    function fin(ok){ if(done) return; done = true; try{ ws.close(); }catch(e){} res(ok); }
+    try { ws = new WebSocket(url); } catch(e) { return res(false); }
+    ws.onopen = function(){ fin(true); };
+    ws.onerror = function(){ fin(false); };
+    ws.onclose = function(){ fin(false); };
+    setTimeout(function(){ fin(false); }, timeout);
+  });
+}
+function https(url, timeout){
+  return new Promise(function(res){
+    var done = false;
+    var t = setTimeout(function(){ if(!done){ done = true; res(false); } }, timeout);
+    fetch(url, {mode:'no-cors', cache:'no-store'}).then(function(){
+      if(!done){ done = true; clearTimeout(t); res(true); }
+    }).catch(function(){
+      if(!done){ done = true; clearTimeout(t); res(false); }
+    });
+  });
+}
+(async function(){
+  var a = await wss('wss://realtime.ably.io/', 8000);
+  if(!a) a = await https('https://ably.io/favicon.ico', 8000);
+  mark('a', a);
+  var s = await https('https://supabase.co/favicon.ico', 8000);
+  mark('s', s);
+  var m = await wss('wss://test.mosquitto.org:8081/mqtt', 8000);
+  mark('m', m);
+})();
+</script>
+</body>
+</html>
