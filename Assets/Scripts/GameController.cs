@@ -310,6 +310,7 @@ namespace BlastIsland {
         float roomRejoinT;         // how long we have waited for the relay to give the old code back
         float roomNoticeT;         // how long the "room expired" notice stays on the room screen
         float roomResendT;         // retry timer for taking a seat on the current socket
+        float roomWaitT;           // time on a socket that has neither opened nor failed (a hung connect never reports)
         int joinsSeated; string lastSeated = ""; int framesSeen; string lastKind = ""; int msgsSeen; // room debug line (my instrumentation, not game data)
         int tick, clientTick; float tickAcc, inputAcc;
         readonly List<string> netFeed = new();     // server: feed lines not yet broadcast
@@ -1042,6 +1043,8 @@ namespace BlastIsland {
             GameObject prefab = null;
             string pick = CharPick();
             if (pick != null && animeModels != null) foreach (var g in animeModels) if (g != null && g.name.ToLowerInvariant().Contains(pick)) { prefab = g; break; }
+            // Ahmed 2026-12-06 picked the VRoid anime male: it is the fighter, no flag needed. ?char=teen still tests the other candidate.
+            if (prefab == null && animeModels != null) foreach (var g in animeModels) if (g != null && g.name.StartsWith("Base_Male")) { prefab = g; break; }
             if (prefab == null) prefab = anime ? animeModels[i % animeModels.Length] : charModels[i % charModels.Length];
             dbgPrefab = prefab.name;
             Debug.Log("CHAR_PICK pick=" + (pick ?? "none") + " prefab=" + prefab.name);
@@ -1113,6 +1116,7 @@ namespace BlastIsland {
             var animator = src.GetComponentInChildren<Animator>();
             if (animator == null && prefab.name.StartsWith("Base_Male")) animator = src.AddComponent<Animator>(); // glTF import brings no Animator
             if (animator != null && prefab.name.StartsWith("Base_Male")) { var vrmAv = Resources.Load<Avatar>("Models/Anime/Base_Male_Avatar"); if (vrmAv != null) { animator.avatar = vrmAv; Debug.Log("VRM_AVATAR " + (vrmAv.isValid ? "VALID" : "INVALID") + " human=" + vrmAv.isHuman); } }
+            if (prefab.name.StartsWith("Base_Male")) AttachMask(src.transform, root); // needs the humanoid avatar first: the head bone is resolved through it
             var ctrl = Resources.Load<RuntimeAnimatorController>("Models/Anime/FighterAnims");
             if (animator != null && animator.avatar != null && animator.avatar.isValid && animator.avatar.isHuman && ctrl != null) {
                 animator.runtimeAnimatorController = ctrl;
@@ -1530,6 +1534,47 @@ namespace BlastIsland {
 
         // Proportioned human (7.5 heads, 1.75 m): pivoted limbs, shirt in the fighter colour, jeans, shoes, hair. Root stays at y=1, feet at -1.
         Transform Pivot(Transform parent, string n, Vector3 lp) { var g = new GameObject(n); g.transform.SetParent(parent, false); g.transform.localPosition = lp; return g.transform; }
+        // Face mask: CC0 twin-cartridge respirator (Innerscene), sized to an adult head and placed on
+        // the head bone. Offsets are URL-tunable (?maskf= / ?masku= / ?masks=) so the fit can be fixed
+        // from a frame without another build; the tuned numbers get baked in afterwards.
+        void AttachMask(Transform src, Transform root) {
+            var prefab = Resources.Load<GameObject>("Models/Anime/Mask/respirator");
+            if (prefab == null) { Debug.Log("MASK missing"); return; }
+            var animator = src.GetComponentInChildren<Animator>();
+            if (animator == null || !animator.isHuman) { Debug.Log("MASK no humanoid rig"); return; }
+            var head = animator.GetBoneTransform(HumanBodyBones.Head);
+            if (head == null) { Debug.Log("MASK no head bone"); return; }
+            var go = Instantiate(prefab);
+            go.name = "FaceMask";
+            foreach (var c in go.GetComponentsInChildren<Collider>()) Destroy(c);
+            var mf = go.AddComponent<MaskFollower>();
+            mf.head = head; mf.facing = root;
+            mf.forward = QFloat("maskf", .075f);
+            mf.up = QFloat("masku", .055f);
+            mf.scale = QFloat("masks", .85f);
+            var sh = Shader.Find("Legacy Shaders/Diffuse");
+            if (sh != null) foreach (var r in go.GetComponentsInChildren<Renderer>()) {
+                var mats = r.sharedMaterials; var nm = new Material[mats.Length];
+                for (int j = 0; j < mats.Length; j++) {
+                    var m = new Material(sh);
+                    if (mats[j] != null) { m.color = mats[j].color; if (mats[j].mainTexture != null) m.mainTexture = mats[j].mainTexture; }
+                    nm[j] = m;
+                }
+                r.sharedMaterials = nm;
+            }
+            Debug.Log("MASK_BOUND bone=" + head.name + " f=" + mf.forward + " u=" + mf.up + " s=" + mf.scale);
+        }
+
+        static float QFloat(string key, float dflt) { // small URL number reader for the mask fit
+            try {
+                string u = Application.absoluteURL ?? ""; int q = u.IndexOf(key + "=", System.StringComparison.Ordinal);
+                if (q < 0) return dflt;
+                int start = q + key.Length + 1, end = u.IndexOf('&', start);
+                string v = end < 0 ? u.Substring(start) : u.Substring(start, end - start);
+                return float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f) ? f : dflt;
+            } catch { return dflt; }
+        }
+
         void BuildHumanFighter(Transform root, int i) {
             var tint = COLORS[i % COLORS.Length];
             Color skin = SKINS[i % SKINS.Length], shirt = Color.Lerp(new Color(.42f, .47f, .55f), tint, .12f), jeans = PANTS[i % PANTS.Length], shoe = new Color(.12f, .10f, .09f);
@@ -1664,7 +1709,9 @@ namespace BlastIsland {
         Entity SpawnFighterVisual(string name, int i, Vector3 pos) {
             var go = new GameObject(name);
             go.transform.position = pos;
-            if (!(i == 0 && (Application.absoluteURL ?? "").Contains("model=teen") && BuildCharacter(go.transform, i))) BuildHumanFighter(go.transform, i); // rigged human when the assets are there, procedural body as fallback
+            // Every fighter gets the rigged character by default; ?model=proc forces the old primitive body for comparison.
+            bool procBody = (Application.absoluteURL ?? "").Contains("model=proc");
+            if (procBody || !BuildCharacter(go.transform, i)) BuildHumanFighter(go.transform, i); // procedural body only as a fallback
             var crown = GameObject.CreatePrimitive(PrimitiveType.Cube);
             crown.transform.SetParent(go.transform);
             crown.transform.localPosition = new Vector3(0, .78f, 0); // feet sit at root-1, fighters are 1.75 tall -> head top ~= root+0.75
@@ -3968,6 +4015,11 @@ namespace BlastIsland {
             // code, a joiner asks to be seated again. The relay holds a hostless room for a few
             // minutes, so this works as long as we come back inside that window.
             if (!relay.Connected) {
+                roomWaitT += Time.unscaledDeltaTime;
+                // A connect that hangs (blocked host, no DNS answer) never sets Failed, so the retry path
+                // below never armed and the screen said "reconnecting" forever. After 8 s say plainly that
+                // the server is not answering instead of promising a code that is not coming.
+                if (!roomSent && roomWaitT > 8f) { LeaveRoom(); roomError = "SERVER NOT REACHABLE - PLAY SOLO"; return; }
                 if (relay.Failed && string.IsNullOrEmpty(roomCode) && !roomCreate) { roomError = "RELAY UNREACHABLE"; LeaveRoom(); return; }
                 if (roomSent || relay.Failed) {
                     roomRetryT += Time.unscaledDeltaTime;
@@ -3976,7 +4028,7 @@ namespace BlastIsland {
                         if (++roomRetries > 20) { roomError = "RELAY UNREACHABLE"; LeaveRoom(); return; } // about 30 s of trying
                         relay = new Net.NetRelay(); relayHost = null; ws = null;
                         relay.Connect(RELAY_URL);
-                        roomSent = false; roomRejoin = !string.IsNullOrEmpty(roomCode);
+                        roomSent = false; roomRejoin = !string.IsNullOrEmpty(roomCode); roomWaitT = 0f;
                     }
                 }
                 return;
@@ -4005,7 +4057,7 @@ namespace BlastIsland {
             }
             if (relay.Code != null) {
                 if (roomCode != relay.Code && roomError == "ROOM EXPIRED - NEW CODE") roomNoticeT = 8f; // a fresh code after a lost room: say so for a moment
-                roomCode = relay.Code; roomRetries = 0; roomRejoin = false; roomRejoinT = 0f;
+                roomCode = relay.Code; roomRetries = 0; roomRejoin = false; roomRejoinT = 0f; roomWaitT = 0f;
                 if (roomHost && relayHost == null) { relayHost = new Net.RelayServer(relay); ws = relayHost; }
             }
             if (!roomHost) { // joiner: keep asking to be seated until the host seats us
@@ -4064,7 +4116,10 @@ namespace BlastIsland {
             GUI.color = new Color(1f, .86f, .32f);
             GUI.Label(new Rect(0, H * .16f, W, 74), shown, codeStyle);
             GUI.color = Color.white;
-            GUI.Label(new Rect(0, H * .16f + 76f, W, 22), hasCode ? "share this code - friends type it on JOIN ROOM" : (roomHost ? "reconnecting to the relay - the code comes back when it answers" : "talking to the relay..."), cs);
+            string waitLine = hasCode ? "share this code - friends type it on JOIN ROOM"
+                : (roomWaitT > 4f ? "no answer from the server - play SOLO VS BOTS"
+                : (roomHost ? "reconnecting to the relay - the code comes back when it answers" : "talking to the relay..."));
+            GUI.Label(new Rect(0, H * .16f + 76f, W, 22), waitLine, cs);
             // four slots
             float sy = H * .38f, sh = 40f;
             int peers = relay != null ? relay.Peers.Count : 0;
