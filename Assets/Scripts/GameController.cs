@@ -1549,9 +1549,9 @@ namespace BlastIsland {
             foreach (var c in go.GetComponentsInChildren<Collider>()) Destroy(c);
             var mf = go.AddComponent<MaskFollower>();
             mf.head = head; mf.facing = root;
-            mf.forward = QFloat("maskf", .075f);
-            mf.up = QFloat("masku", .055f);
-            mf.scale = QFloat("masks", .85f);
+            mf.forward = QFloat("maskf", -.20f);
+            mf.up = QFloat("masku", -.02f);
+            mf.scale = QFloat("masks", .80f);
             var sh = Shader.Find("Legacy Shaders/Diffuse");
             if (sh != null) foreach (var r in go.GetComponentsInChildren<Renderer>()) {
                 var mats = r.sharedMaterials; var nm = new Material[mats.Length];
@@ -2976,8 +2976,11 @@ namespace BlastIsland {
                     view.go.transform.rotation = Quaternion.Euler(0f, face, 0f);
                     var pb = WorldBounds(view.go);        // frame from the character's own bounds, so every candidate
                     float hh = Mathf.Max(.5f, pb.size.y); // lands at the same size no matter its scale
-                    var focus = pb.center;
-                    cam.position = focus + new Vector3(0f, hh * .12f, hh * 1.7f);
+                    // ?showd=<mult> pulls the showcase camera in (0.55 = head and shoulders) and ?showy=<0..1>
+                    // moves the focus up the body (0.9 = face), so a close still needs no rebuild.
+                    float sd = QFloat("showd", 1.7f), sy2 = QFloat("showy", .5f);
+                    var focus = pb.center + Vector3.up * (hh * (sy2 - .5f));
+                    cam.position = focus + new Vector3(0f, hh * .12f * (sd / 1.7f), hh * sd);
                     cam.LookAt(focus);
                     camAnchorInit = false;
                 }
