@@ -196,6 +196,12 @@ namespace BlastIsland {
         System.Random rng = new(42);
 
         string phase = "menu"; // menu | play | over
+        bool flagsRead;  // URL test flags are read once, before the first Update runs
+        static string charPick; static bool charPickRead; // ?char=<substring of prefab name>: pin which candidate model spawns
+        static string dbgPrefab = "-"; // last prefab BuildCharacter picked, shown by ?dbg=1
+        bool dbgOn;      // ?dbg=1: draw the showcase parameters on the canvas so a still proves what actually loaded
+        bool showMode;   // ?show=1: fixed showcase spawn for character-comparison frames (test hook, not gameplay)
+        bool hudOff;     // ?hud=0: hide the whole overlay so a comparison frame is not covered by the joysticks
         float camMult = 1f; // ?cam=<mult> test hook: scales the third-person boom so a close-up frame can be captured
         float camYaw, camPitch = 0.12f; float stam = 1f; // third-person over-the-shoulder default (Ahmed 2026-12-02: PUBG-style view)
         Vector2 stick; bool stickOn; Vector2 stickOrigin;
@@ -999,6 +1005,16 @@ namespace BlastIsland {
         static readonly Dictionary<string, AnimationClip[]> charClips = new();
         static readonly string[] CHAR_NAMES = { "Casual_Male", "Casual_Female", "Casual2_Male", "Casual2_Female", "Casual3_Male", "Casual3_Female", "Casual_Bald" };
 
+        static string CharPick() { // ?char=Teen / ?char=Base_Male pins the candidate; absent means the old round-robin
+            if (charPickRead) return charPick;
+            charPickRead = true;
+            try {
+                string u = Application.absoluteURL ?? ""; int q = u.IndexOf("char=", System.StringComparison.Ordinal);
+                if (q >= 0) { var v = u.Substring(q + 5); int amp = v.IndexOf('&'); if (amp >= 0) v = v.Substring(0, amp); charPick = v.ToLowerInvariant(); }
+            } catch { }
+            return charPick;
+        }
+
         void LoadCharacters() {
             if (charModels != null) return;
             var list = new List<GameObject>();
@@ -1017,12 +1033,18 @@ namespace BlastIsland {
             LoadCharacters();
             if ((charModels == null || charModels.Length == 0) && (animeModels == null || animeModels.Length == 0)) return false;
             bool anime = animeModels != null && animeModels.Length > 0; // Ahmed 2026-12-02: original-game look = casual modern humans, Maid only as fallback
-            var prefab = anime ? animeModels[i % animeModels.Length] : charModels[i % charModels.Length];
+            GameObject prefab = null;
+            string pick = CharPick();
+            if (pick != null && animeModels != null) foreach (var g in animeModels) if (g != null && g.name.ToLowerInvariant().Contains(pick)) { prefab = g; break; }
+            if (prefab == null) prefab = anime ? animeModels[i % animeModels.Length] : charModels[i % charModels.Length];
+            dbgPrefab = prefab.name;
+            Debug.Log("CHAR_PICK pick=" + (pick ?? "none") + " prefab=" + prefab.name);
             var src = Instantiate(prefab);
             src.transform.position = Vector3.zero;
             src.transform.localScale = Vector3.one;
             var b = WorldBounds(src);
             if (b.size.z > b.size.y * 1.4f) src.transform.rotation = Quaternion.Euler(-90f, 0, 0); // Z-up fix
+            if (prefab.name.StartsWith("Base_Male")) src.transform.rotation = Quaternion.Euler(0f, 180f, 0f); // VRM faces -Z at rest; match the teen's +Z forward
             b = WorldBounds(src);
             if (b.size.y < .0001f) { Destroy(src); return false; }
             float k = 1.75f / b.size.y;
@@ -1053,6 +1075,15 @@ namespace BlastIsland {
                     else if (mn == "Hair") { m.mainTexture = null; m.color = new Color(.25f, .13f, .06f); }
                     else if (mn == "Pants") { m.mainTexture = null; m.color = new Color(.55f, .5f, .4f); } // khaki - kept light; also a probe: if the face submesh is misassigned to this slot it stops rendering dark
                     else if (mn == "Belt") { m.mainTexture = null; m.color = new Color(.35f, .22f, .12f); }
+                    // VRM candidate: its toon materials come in white-ish under a flat shader. Two small corrections only:
+                    // warm the skin so the face is not washed out, and pull the eye line off pure black.
+                    else if (prefab.name.StartsWith("Base_Male")) {
+                        string tn = m.mainTexture != null ? m.mainTexture.name : "";
+                        if (mn.Contains("Eyeline") || mn.Contains("Eyelash") || mn.Contains("Brow") || tn.Contains("Eyeline") || tn.Contains("Eyelash") || tn.Contains("Brow"))
+                            m.color = new Color(.60f, .47f, .45f);
+                        else if (mn.Contains("Face") || mn.Contains("Body") || mn.Contains("Skin") || tn.Contains("Face_00") || tn.Contains("Body_00"))
+                            m.color = new Color(1f, .82f, .70f);
+                    }
                     // casual pack reads best fullbright (toon look, matches the flat matte world): shade side no longer goes muddy
                     if (!anime && (mn == "Shirt" || mn == "Skin" || mn == "Face" || mn == "Hair" || mn == "Pants" || mn == "Belt")) {
                         var su = Shader.Find("Unlit/Color"); if (su != null) m.shader = su;
@@ -1073,6 +1104,8 @@ namespace BlastIsland {
             }
             // Mecanim (humanoid retarget of the Quaternius donor clips onto any humanoid avatar)
             var animator = src.GetComponentInChildren<Animator>();
+            if (animator == null && prefab.name.StartsWith("Base_Male")) animator = src.AddComponent<Animator>(); // glTF import brings no Animator
+            if (animator != null && prefab.name.StartsWith("Base_Male")) { var vrmAv = Resources.Load<Avatar>("Models/Anime/Base_Male_Avatar"); if (vrmAv != null) { animator.avatar = vrmAv; Debug.Log("VRM_AVATAR " + (vrmAv.isValid ? "VALID" : "INVALID") + " human=" + vrmAv.isHuman); } }
             var ctrl = Resources.Load<RuntimeAnimatorController>("Models/Anime/FighterAnims");
             if (animator != null && animator.avatar != null && animator.avatar.isValid && animator.avatar.isHuman && ctrl != null) {
                 animator.runtimeAnimatorController = ctrl;
@@ -1638,6 +1671,10 @@ namespace BlastIsland {
         }
 
         void StartMatch(string style) {
+            {   // showcase hooks: ?show=1 stands the player on open sand facing the camera, ?hud=0 hides the overlay
+                string absQ = Application.absoluteURL ?? "";
+                showMode = absQ.Contains("show=1"); hudOff = absQ.Contains("hud=0");
+            }
             if (clientUrl != null && !SERVER) { // client mode: join the remote match instead of simulating
                 pendingJoin = JsonUtility.ToJson(new Net.JoinMsg { name = "YOU", style = style });
                 Net.NetClient.Connect(clientUrl);
@@ -1650,13 +1687,13 @@ namespace BlastIsland {
             ApplySkill();
             for (int i = 0; i < 8; i++) {
                 float a = i / 8f * Mathf.PI * 2;
-                if (ShowcaseTree() && i > 0) break; // showcase: only the local player
-                var e = SpawnFighterVisual(NAMES[i], i, ShowcaseTree() ? new Vector3(0f, 1f, -9f) : new Vector3(Mathf.Cos(a) * 26, 1f, Mathf.Sin(a) * 26));
+                if ((ShowcaseTree() || showMode) && i > 0) break; // showcase: only the local player
+                var e = SpawnFighterVisual(NAMES[i], i, showMode ? new Vector3(0f, 1f, 31f) : (ShowcaseTree() ? new Vector3(0f, 1f, -9f) : new Vector3(Mathf.Cos(a) * 26, 1f, Mathf.Sin(a) * 26)));
                 e.id = "p" + i; e.style = i == 0 ? style : core.ById("p" + i).style; e.isBot = i != 0;
                 if (e.isBot) e.brain = new BotBrain(e.id, 42 + i * 7);
                 ents.Add(e);
             }
-            camYaw = ShowcaseTree() ? Mathf.PI : Mathf.Atan2(ents[0].pos.x, ents[0].pos.z); // spawn facing the island centre so the jungle fills the first view (Ahmed: no bare green slope)
+            camYaw = showMode ? 0f : (ShowcaseTree() ? Mathf.PI : Mathf.Atan2(ents[0].pos.x, ents[0].pos.z)); // spawn facing the island centre so the jungle fills the first view (Ahmed: no bare green slope)
             try { if (Application.absoluteURL != null && Application.absoluteURL.Contains("seaview=1")) camYaw += Mathf.PI; } catch { } // test hook: face the sea
             try { // test hooks for framing the coast from the cloud browser: ?coast=1 stands the player on the sand ring, ?yaw=<degrees> aims the camera
                 string abs = Application.absoluteURL ?? "";
@@ -2737,6 +2774,12 @@ namespace BlastIsland {
         }
 
         void Update() {
+            if (!flagsRead) { // showcase hooks read once, before the menu can draw
+                flagsRead = true;
+                string q0 = Application.absoluteURL ?? "";
+                showMode = q0.Contains("show=1"); hudOff = q0.Contains("hud=0"); dbgOn = q0.Contains("dbg=1");
+            }
+            if (showMode && phase == "menu") { StartMatch("finder"); return; } // ?show=1 skips the menu so a still needs no clicks
             TickFps();
             LayoutForScreen();
             if (convRings.Count > 0) {
@@ -2867,11 +2910,31 @@ namespace BlastIsland {
               if (kk > 0) cam.position += new Vector3(Mathf.Sin(Time.unscaledTime * 63f), Mathf.Sin(Time.unscaledTime * 71f + 1f), Mathf.Sin(Time.unscaledTime * 57f + 2f)) * KICK_SHAKE * kk;
               Camera.main.fieldOfView = CAM_FOV + KICK_FOV * kk; }
             cam.LookAt(aim + new Vector3(-sy, 0, -cy) * 1.5f * camMult + Vector3.up * -1.25f * camMult); // aim well below the head anchor so the whole body sits in the lower half
+            // ?show=1 test hook: a fixed showcase camera for character-comparison frames. The player stands on the
+            // open pad at the island centre and the camera sits 3.2 m in front at chest height, so two captures of
+            // two different meshes differ only by the mesh. ?face=<deg> turns the character without a rebuild.
+            try {
+                string absS = Application.absoluteURL ?? "";
+                if (absS.Contains("show=1")) {
+                    float face = 0f; int fi = absS.IndexOf("face=");
+                    if (fi >= 0) { int fe = absS.IndexOf('&', fi); if (float.TryParse(absS.Substring(fi + 5, (fe < 0 ? absS.Length : fe) - fi - 5), out float fv)) face = fv; }
+                    view.pos = new Vector3(0f, 1f, 31f); // open sand ring: no ruin geometry in the shot
+                    view.go.transform.rotation = Quaternion.Euler(0f, face, 0f);
+                    var pb = WorldBounds(view.go);        // frame from the character's own bounds, so every candidate
+                    float hh = Mathf.Max(.5f, pb.size.y); // lands at the same size no matter its scale
+                    var focus = pb.center;
+                    cam.position = focus + new Vector3(0f, hh * .12f, hh * 1.7f);
+                    cam.LookAt(focus);
+                    camAnchorInit = false;
+                }
+            } catch { }
         }
 
         // ---------- HUD (OnGUI: zero-asset, works in WebGL + editor) ----------
         static string dbgInfo = "";
         void OnGUI() {
+            if (dbgOn) { var dbgSt = new GUIStyle(GUI.skin.label); dbgSt.fontSize = 22; dbgSt.normal.textColor = Color.yellow; GUI.Label(new Rect(12, 34, 1400, 30), "DBG char=" + (CharPick() ?? "-") + " prefab=" + dbgPrefab + " cam=" + camMult.ToString("0.00") + " yaw=" + camYaw.ToString("0.00") + " phase=" + phase, dbgSt); }
+            if (hudOff) return; // ?hud=0: comparison frames only, no overlay
             if (dbgInfo.Length > 0 && Application.absoluteURL.Contains("dbg=1")) { GUI.color = Color.yellow; GUI.Label(new Rect(10, 120, 620, 120), dbgInfo); }
             // fixed design space: scale the whole IMGUI layer to the screen, bars outside the 16:9 box
             LayoutForScreen();
