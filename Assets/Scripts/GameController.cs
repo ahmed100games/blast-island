@@ -256,6 +256,8 @@ namespace BlastIsland {
         const int ROOM_MAX = 4;                    // 4 slots, per the lobby spec
         public const string RELAY_URL = "wss://blast-island.ahmed100alkholy.workers.dev/ws";
         float joinResendT;
+        bool roomCreate, roomSent; // the socket opens after Connect, so create/join waits for it
+        int joinsSeated; string lastSeated = ""; int framesSeen; string lastKind = ""; int msgsSeen; // room debug line (my instrumentation, not game data)
         int tick, clientTick; float tickAcc, inputAcc;
         readonly List<string> netFeed = new();     // server: feed lines not yet broadcast
         readonly Dictionary<string, Entity> views = new();   // client: entity visuals by id
@@ -2168,16 +2170,18 @@ namespace BlastIsland {
             foreach (var c in ws.Snapshot()) {
                 foreach (var msg in ws.Drain(c)) {
                     string kind = Net.Codec.Kind(msg);
-                    if (kind == "join") {
+                    lastKind = kind; msgsSeen++;
+                    if (kind == "seat" || kind == "join") { // "seat" = a peer asking for a slot (the relay owns "join")
                         var j = JsonUtility.FromJson<Net.JoinMsg>(msg);
                         if (phase == "menu") StartMatch(j.style ?? "finder");
                         if (phase != "play" || c.playerId != null) continue;
                         Entity slot = null;
-                        foreach (var e in ents) if (!e.netDriven && !e.isBot) { slot = e; break; } // p0 goes first
+                        if (!roomHost) foreach (var e in ents) if (!e.netDriven && !e.isBot) { slot = e; break; } // standalone server: p0 goes first (a room host's p0 is the host itself)
                         if (slot == null) foreach (var e in ents) if (!e.netDriven && e.isBot) { slot = e; break; } // then bots
                         if (slot == null) continue; // full
                         slot.isBot = false; slot.brain = null; slot.netDriven = true;
                         c.playerId = slot.id;
+                        joinsSeated++; lastSeated = slot.id;
                         ws.Send(c, JsonUtility.ToJson(new Net.WelcomeMsg { id = slot.id, tick = tick }));
                     } else if (kind == "input" && c.playerId != null) {
                         var im = JsonUtility.FromJson<Net.InputMsg>(msg);
@@ -2773,6 +2777,12 @@ namespace BlastIsland {
                 GUI.color = fpsShown >= 50 ? new Color(.5f, 1f, .5f) : fpsShown >= 30 ? new Color(1f, .9f, .4f) : new Color(1f, .45f, .4f);
                 GUI.Label(new Rect(VW / 2 - 70, 2, 140, 16), Mathf.RoundToInt(fpsShown) + " FPS  " + (fpsShown > 0 ? (1000f / fpsShown).ToString("F0") : "-") + " ms", fs);
                 GUI.color = Color.white;
+            }
+            if (roomHost) { // room host debug (my instrumentation): proves whether peer frames arrive and get seated
+                var hs = new GUIStyle(tiny) { fontStyle = FontStyle.Bold };
+                hs.normal.textColor = new Color(.7f, 1f, .8f);
+                GUI.color = new Color(0, 0, 0, .5f); GUI.DrawTexture(new Rect(4, 22, 330, 16), white); GUI.color = Color.white;
+                GUI.Label(new Rect(6, 23, 330, 15), $"msgs {msgsSeen} last {lastKind} joins {joinsSeated} {lastSeated}", hs);
             }
             if (clientUrl != null || netClient) {
                 if (phase == "wait") { GUI.Label(new Rect(VW / 2 - 100, VH / 2, 220, 40), "CONNECTING...", big); return; }
@@ -3471,7 +3481,7 @@ namespace BlastIsland {
             relay = new Net.NetRelay();
             relay.Connect(RELAY_URL);
             roomHost = true; netClient = false; botsOn = true;
-            roomCode = ""; relay.Create();
+            roomCode = ""; roomCreate = true; roomSent = false;
             phase = "room";
         }
 
@@ -3480,7 +3490,7 @@ namespace BlastIsland {
             relay = new Net.NetRelay();
             relay.Connect(RELAY_URL);
             roomHost = false; netClient = true;
-            roomCode = FilterCode(code); relay.Join(roomCode);
+            roomCode = FilterCode(code); roomCreate = false; roomSent = false;
             pendingJoin = JsonUtility.ToJson(new Net.JoinMsg { name = "YOU", style = "finder" });
             joinResendT = 0f;
             phase = "room";
@@ -3498,6 +3508,10 @@ namespace BlastIsland {
             if (relay == null) { phase = "menu"; return; }
             if (!string.IsNullOrEmpty(relay.LastError)) { roomError = relay.LastError.ToUpperInvariant().Replace('_', ' '); relay.LastError = null; }
             if (relay.Failed) { roomError = "RELAY UNREACHABLE"; LeaveRoom(); return; }
+            if (!roomSent && relay.Connected) { // BI_Send drops frames until the socket is open
+                roomSent = true;
+                if (roomCreate) relay.Create(); else relay.Join(roomCode);
+            }
             if (relay.Code != null) {
                 roomCode = relay.Code;
                 if (roomHost && relayHost == null) { relayHost = new Net.RelayServer(relay); ws = relayHost; }
@@ -3509,6 +3523,7 @@ namespace BlastIsland {
                 }
                 string msg;
                 while (relay.TryDequeue(out msg)) {
+                    framesSeen++;
                     if (Net.Codec.Kind(msg) == "welcome") {
                         var w = JsonUtility.FromJson<Net.WelcomeMsg>(msg);
                         myNetId = w.id; pendingJoin = null; phase = "play"; return;
@@ -3584,6 +3599,14 @@ namespace BlastIsland {
                 var es = new GUIStyle(small) { alignment = TextAnchor.MiddleCenter };
                 es.normal.textColor = new Color(1f, .55f, .45f);
                 GUI.Label(new Rect(0, H * .90f, W, 20), roomError, es);
+            }
+            { // room debug (my instrumentation): proves who is seated without guessing
+                var ds = new GUIStyle(tiny) { alignment = TextAnchor.MiddleCenter };
+                ds.normal.textColor = new Color(.6f, 1f, .75f, .9f);
+                string dbg = roomHost
+                    ? $"net slot {relay.MySlot} peers {relay.Peers.Count} joins {joinsSeated} last {lastSeated}"
+                    : $"net slot {relay.MySlot} frames {framesSeen}";
+                GUI.Label(new Rect(0, H * .94f, W, 18), dbg, ds);
             }
         }
 

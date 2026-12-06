@@ -12,7 +12,8 @@ namespace BlastIsland.Net {
     }
 
     // ---- client -> server ----
-    [Serializable] public class JoinMsg { public string t = "join"; public string name; public string style; }
+    // "seat", not "join": the relay treats t="join" as its room command and would swallow the frame
+    [Serializable] public class JoinMsg { public string t = "seat"; public string name; public string style; }
     [Serializable] public class InputMsg {
         public string t = "input";
         public int tick;                 // client-side tick when sampled
