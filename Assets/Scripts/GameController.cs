@@ -261,6 +261,9 @@ namespace BlastIsland {
         public const string RELAY_URL = "wss://blast-island.ahmed100alkholy.workers.dev/ws";
         float joinResendT;
         bool roomCreate, roomSent; // the socket opens after Connect, so create/join waits for it
+        float roomRetryT;          // socket-drop reconnect timer on the room screen
+        int roomRetries;           // consecutive reconnect attempts
+        bool roomRejoin;           // this reconnect should reclaim/join the code we already had
         int joinsSeated; string lastSeated = ""; int framesSeen; string lastKind = ""; int msgsSeen; // room debug line (my instrumentation, not game data)
         int tick, clientTick; float tickAcc, inputAcc;
         readonly List<string> netFeed = new();     // server: feed lines not yet broadcast
@@ -3699,14 +3702,38 @@ namespace BlastIsland {
         // Runs while the room screen is up: room code, membership, and (for a joiner) the welcome that starts play.
         void RoomUpdate() {
             if (relay == null) { phase = "menu"; return; }
-            if (!string.IsNullOrEmpty(relay.LastError)) { roomError = relay.LastError.ToUpperInvariant().Replace('_', ' '); relay.LastError = null; }
-            if (relay.Failed) { roomError = "RELAY UNREACHABLE"; LeaveRoom(); return; }
-            if (!roomSent && relay.Connected) { // BI_Send drops frames until the socket is open
+            if (!string.IsNullOrEmpty(relay.LastError)) {
+                if (relay.LastError == "room_closed") { LeaveRoom(); roomError = "ROOM CLOSED"; return; }
+                roomError = relay.LastError.ToUpperInvariant().Replace('_', ' '); relay.LastError = null;
+            }
+            // A socket that closes (tab reload, Worker restart, network blip) used to end the
+            // room screen. Reconnect and take the same seat back instead: the host reclaims its
+            // code, a joiner asks to be seated again. The relay holds a hostless room for a few
+            // minutes, so this works as long as we come back inside that window.
+            if (!relay.Connected) {
+                if (relay.Failed && string.IsNullOrEmpty(roomCode) && !roomCreate) { roomError = "RELAY UNREACHABLE"; LeaveRoom(); return; }
+                if (roomSent || relay.Failed) {
+                    roomRetryT += Time.unscaledDeltaTime;
+                    if (roomRetryT >= 1.5f) {
+                        roomRetryT = 0f;
+                        if (++roomRetries > 20) { roomError = "RELAY UNREACHABLE"; LeaveRoom(); return; } // about 30 s of trying
+                        relay = new Net.NetRelay(); relayHost = null; ws = null;
+                        relay.Connect(RELAY_URL);
+                        roomSent = false; roomRejoin = !string.IsNullOrEmpty(roomCode);
+                    }
+                }
+                return;
+            }
+            if (!roomSent) { // BI_Send drops frames until the socket is open
                 roomSent = true;
-                if (roomCreate) relay.Create(); else relay.Join(roomCode);
+                if (roomRejoin && !string.IsNullOrEmpty(roomCode)) {
+                    roomRejoin = false;
+                    if (roomHost) relay.Reclaim(roomCode);
+                    else { pendingJoin = JsonUtility.ToJson(new Net.JoinMsg { name = "YOU", style = "finder" }); joinResendT = .8f; relay.Join(roomCode); }
+                } else if (roomCreate) relay.Create(); else relay.Join(roomCode);
             }
             if (relay.Code != null) {
-                roomCode = relay.Code;
+                roomCode = relay.Code; roomRetries = 0;
                 if (roomHost && relayHost == null) { relayHost = new Net.RelayServer(relay); ws = relayHost; }
             }
             if (!roomHost) { // joiner: keep asking to be seated until the host seats us

@@ -30,6 +30,11 @@ namespace BlastIsland.Net {
             NetClient.Send("{\"t\":\"join\",\"code\":\"" + code.Trim().ToUpperInvariant() + "\"}");
         }
         public void Leave() { NetClient.Send("{\"t\":\"leave\"}"); Code = null; peers.Clear(); inbox.Clear(); }
+        // After a dropped socket the host takes its own room back with the code it was given.
+        public void Reclaim(string code) {
+            if (string.IsNullOrEmpty(code)) return;
+            NetClient.Send("{\"t\":\"reclaim\",\"code\":\"" + code.Trim().ToUpperInvariant() + "\"}");
+        }
 
         // Game frame to everyone else in the room (the relay forwards it).
         public void Send(string json) { NetClient.Send(json); }
@@ -62,6 +67,10 @@ namespace BlastIsland.Net {
                 } else if (kind == "peer_left") {
                     int s = SlotId(Str(msg, "id"));
                     if (peers.Remove(s)) changed = true;
+                } else if (kind == "closed") {
+                    Code = null; MySlot = 0; IsHost = false; peers.Clear();
+                    LastError = "room_closed";
+                    changed = true;
                 } else if (kind == "error") {
                     LastError = Str(msg, "reason");
                 } else if (kind == "pong") {
