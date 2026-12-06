@@ -70,8 +70,23 @@ namespace BlastIsland {
     public class CharAnimDriverMecanim : MonoBehaviour {
         public Animator animator;
         Vector3 last;
-        void Start() { last = transform.position; }
+        string testPose;
+        void Start() {
+            last = transform.position;
+            string u = Application.absoluteURL ?? "";
+            if (u.Contains("pose=walk")) testPose = "Walk";
+            else if (u.Contains("pose=throw")) testPose = "Throw";
+            else if (u.Contains("pose=sprint")) testPose = "Sprint";
+            else if (u.Contains("pose=idle")) testPose = "Idle";
+            if (animator != null) { animator.Rebind(); animator.Update(0); }
+        }
         void Update() {
+            if (animator != null && testPose != null) {
+                animator.Play(testPose, 0, testPose == "Throw" ? .35f : .2f);
+                animator.speed = 0;
+                animator.Update(0);
+                return; // URL-only frozen pose for repeatable visual verification, not gameplay
+            }
     var p = transform.position;
             float sp = (p - last).magnitude / Mathf.Max(Time.deltaTime, .0001f);
             last = p;
@@ -1000,8 +1015,8 @@ namespace BlastIsland {
         // Replaces the procedural body with a rigged casual human. Returns false -> caller uses fallback.
         bool BuildCharacter(Transform root, int i) {
             LoadCharacters();
-            if (charModels == null || charModels.Length == 0) return false;
-            bool anime = (charModels == null || charModels.Length == 0) && animeModels != null && animeModels.Length > 0; // Ahmed 2026-12-02: original-game look = casual modern humans, Maid only as fallback
+            if ((charModels == null || charModels.Length == 0) && (animeModels == null || animeModels.Length == 0)) return false;
+            bool anime = animeModels != null && animeModels.Length > 0; // Ahmed 2026-12-02: original-game look = casual modern humans, Maid only as fallback
             var prefab = anime ? animeModels[i % animeModels.Length] : charModels[i % charModels.Length];
             var src = Instantiate(prefab);
             src.transform.position = Vector3.zero;
@@ -1046,13 +1061,24 @@ namespace BlastIsland {
                 }
                 r.sharedMaterials = nm;
             }
+            // The Grab3D teen FBX ships its material with no texture, so it rendered flat grey. The base colour
+            // map was extracted next to it (Assets/Resources/Models/Anime/TeenTextures) and is bound here.
+            if (prefab.name.StartsWith("Teen")) {
+                var tx = Resources.Load<Texture2D>("Models/Anime/TeenTextures/teen-character-rigged_basecolor");
+                foreach (var r in src.GetComponentsInChildren<Renderer>()) {
+                    var ms = r.sharedMaterials;
+                    for (int j = 0; j < ms.Length; j++) if (ms[j] != null) { ms[j].mainTexture = tx; ms[j].color = Color.white; }
+                }
+                Debug.Log("TEEN_TEX " + (tx != null ? tx.name : "NULL"));
+            }
             // Mecanim (humanoid retarget of the Quaternius donor clips onto any humanoid avatar)
             var animator = src.GetComponentInChildren<Animator>();
             var ctrl = Resources.Load<RuntimeAnimatorController>("Models/Anime/FighterAnims");
-            if (animator != null && animator.avatar != null && animator.avatar.isValid && ctrl != null) {
+            if (animator != null && animator.avatar != null && animator.avatar.isValid && animator.avatar.isHuman && ctrl != null) {
                 animator.runtimeAnimatorController = ctrl;
                 animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
                 animator.applyRootMotion = false;
+                Debug.Log("FIGHTER_BOUND model=" + prefab.name + " human=" + animator.avatar.isHuman + " controller=" + ctrl.name);
                 var drv2 = src.AddComponent<CharAnimDriverMecanim>();
                 drv2.animator = animator;
             } else {
@@ -1598,7 +1624,7 @@ namespace BlastIsland {
         Entity SpawnFighterVisual(string name, int i, Vector3 pos) {
             var go = new GameObject(name);
             go.transform.position = pos;
-            if (!BuildCharacter(go.transform, i)) BuildHumanFighter(go.transform, i); // rigged human when the assets are there, procedural body as fallback
+            if (!(i == 0 && (Application.absoluteURL ?? "").Contains("model=teen") && BuildCharacter(go.transform, i))) BuildHumanFighter(go.transform, i); // rigged human when the assets are there, procedural body as fallback
             var crown = GameObject.CreatePrimitive(PrimitiveType.Cube);
             crown.transform.SetParent(go.transform);
             crown.transform.localPosition = new Vector3(0, .78f, 0); // feet sit at root-1, fighters are 1.75 tall -> head top ~= root+0.75
@@ -1697,6 +1723,8 @@ namespace BlastIsland {
                     if (d < bd && Vector3.Angle(dir, to) < 75f) { bd = d; lockOn = en; }
                 }
             }
+            var animDriver = e.go.GetComponentInChildren<CharAnimDriverMecanim>();
+            if (animDriver != null && animDriver.animator != null) animDriver.animator.SetTrigger("Throw");
             bims.Add(new LiveBim { type = type, owner = e.id, go = go, pos = go.transform.position, vel = dir * THROW_V + Vector3.up * THROW_UP, fuse = fuse, target = lockOn });
         }
 
