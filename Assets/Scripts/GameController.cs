@@ -248,7 +248,14 @@ namespace BlastIsland {
         // ---- Phase 2 net modes ----
         public static bool SERVER => Environment.CommandLine.Contains("-blast-server");
         string clientUrl, myNetId, pendingJoin;   // clientUrl non-null => this build is a client
-        Net.WsServer ws;                           // server mode transport
+        Net.INetServer ws;                         // authoritative transport: local TcpListener, or the relay room in the browser
+        Net.RelayServer relayHost;                 // browser host: relay room standing in for the TcpListener
+        Net.NetRelay relay;                        // room layer (create / join / slots) on the relay socket
+        string roomCode = "", joinCodeInput = "", roomError = ""; // online room UI state
+        bool roomHost, netClient, botsOn = true;   // roomHost: this tab runs the match; netClient: this tab only sends input
+        const int ROOM_MAX = 4;                    // 4 slots, per the lobby spec
+        public const string RELAY_URL = "wss://blast-island.ahmed100alkholy.workers.dev/ws";
+        float joinResendT;
         int tick, clientTick; float tickAcc, inputAcc;
         readonly List<string> netFeed = new();     // server: feed lines not yet broadcast
         readonly Dictionary<string, Entity> views = new();   // client: entity visuals by id
@@ -293,7 +300,7 @@ namespace BlastIsland {
             Debug.Log("BATCH_DONE renderers=" + FindObjectsOfType<Renderer>().Length);
             BuildHomeRig();
             clientUrl = ParseServerParam();
-            if (SERVER) { ws = new Net.WsServer(); ws.Start(8932); }
+            if (SERVER) { var srv = new Net.WsServer(); srv.Start(8932); ws = srv; }
         }
 
         // ---- phone performance block (Ahmed 2026-12-05: smoothness first). Every value is a lever; PERF log line records what was applied.
@@ -1554,7 +1561,7 @@ namespace BlastIsland {
 
         void Banner(string s) { banner = s; bannerT = 2.4f; }
         void Banner(string s, float dur) { banner = s; bannerT = dur; } // long banners for events the player must not miss
-        void Feed(string s) { feed.Insert(0, s); if (feed.Count > 5) feed.RemoveAt(5); if (SERVER) netFeed.Add(s); }
+        void Feed(string s) { feed.Insert(0, s); if (feed.Count > 5) feed.RemoveAt(5); if (SERVER || roomHost) netFeed.Add(s); }
 
         static readonly Dictionary<string, Color> BIM_COLOR = new() {
             { "timer", new Color(.27f, .29f, .33f) }, { "cracker", new Color(.76f, .23f, .18f) },
@@ -2223,18 +2230,24 @@ namespace BlastIsland {
         void PollWelcome() {
             if (pendingJoin != null && Net.NetClient.IsOpen) { Net.NetClient.Send(pendingJoin); pendingJoin = null; }
             string msg;
-            while ((msg = Net.NetClient.Poll()) != null) {
+            while ((msg = NextNetMsg()) != null) {
                 if (Net.Codec.Kind(msg) == "welcome") {
                     var w = JsonUtility.FromJson<Net.WelcomeMsg>(msg);
                     myNetId = w.id; phase = "play";
                 }
             }
-            if (Net.NetClient.HasFailed) { clientUrl = null; phase = "menu"; } // fall back to offline
+            if (Net.NetClient.HasFailed) { clientUrl = null; netClient = false; relay = null; roomError = "CONNECTION LOST"; phase = "menu"; } // fall back to offline
+        }
+
+        // next queued game frame: from the relay room when in one, else the direct client socket
+        string NextNetMsg() {
+            if (relay != null) { string j; return relay.TryDequeue(out j) ? j : null; }
+            return Net.NetClient.Poll();
         }
 
         void ClientNetUpdate() {
             string msg;
-            while ((msg = Net.NetClient.Poll()) != null) {
+            while ((msg = NextNetMsg()) != null) {
                 string kind = Net.Codec.Kind(msg);
                 if (kind == "snap") { lastSnap = JsonUtility.FromJson<Net.SnapMsg>(msg); ApplySnap(lastSnap); }
                 else if (kind == "end") { phase = "over"; }
@@ -2484,7 +2497,7 @@ namespace BlastIsland {
         // Tower conversion: manual, from the world-anchored prompt (VERIFIED V1) or the E key.
         // Footage f054: conversion is a channel ("chip generating ...46%") at the tower, not instant.
         void TryConvert() {
-            if (phase != "play" || clientUrl != null || core == null || ents.Count == 0) return;
+            if (phase != "play" || clientUrl != null || netClient || core == null || ents.Count == 0) return;
             if (chanType == null && Vector3.Distance(ents[0].pos, towerPos) < 3.2f && core.CanConvert("p0")) StartChannel("convert");
         }
 
@@ -2616,8 +2629,11 @@ namespace BlastIsland {
             hurtFlashT = Mathf.Max(0, hurtFlashT - Time.unscaledDeltaTime * 1.5f); // damage vignette fade
             blastOrangeT = Mathf.Max(0, blastOrangeT - Time.unscaledDeltaTime * 1.6f); // orange wash fade
             if (SERVER) { ServerUpdate(); return; }
+            if (roomHost && relayHost != null) { relayHost.Pump(); ServerUpdate(); return; } // browser host: same authoritative loop over the relay
+            if (relay != null) relay.Pump();                                               // room member: refresh membership + queue game frames
+            if (phase == "room") { RoomUpdate(); return; }
             if (phase == "wait") { PollWelcome(); return; }
-            if (phase is "menu" or "lobby" or "skills" or "help") { // home 3D room camera (footage f003: avatar standing in a ruined room)
+            if (phase is "menu" or "room" or "lobby" or "skills" or "help") { // home 3D room camera (footage f003: avatar standing in a ruined room)
                 var hc = Camera.main.transform;
                 hc.position = new Vector3(0, 231.55f, 3.8f);
                 hc.LookAt(new Vector3(-0.7f, 231.1f, -0.5f));
@@ -2636,7 +2652,7 @@ namespace BlastIsland {
                 return;
             }
             if (phase != "play") return;
-            if (clientUrl != null) ClientNetUpdate(); else Step(Mathf.Min(.05f, Time.deltaTime));
+            if (clientUrl != null || netClient) ClientNetUpdate(); else Step(Mathf.Min(.05f, Time.deltaTime));
             if (ents.Count == 0) return; // client mode: no snapshot yet
             if (Input.GetKeyDown(KeyCode.X)) CancelChannel("CANCELLED");
             for (int i = floaters.Count - 1; i >= 0; i--) { // +CData popups rise and fade
@@ -2745,6 +2761,7 @@ namespace BlastIsland {
                 circleTex = MakeCircle(96, false); ringTex = MakeCircle(96, true); bombTex = MakeBomb(); gearTex = MakeGear(); lensTex = MakeLens();
             }
             if (phase == "menu") { DrawHome(); return; }
+            if (phase == "room") { DrawRoom(); return; }
             if (phase == "help") { DrawHelp(); return; }
             if (phase == "lobby") { DrawLobby(); return; }
             if (phase == "skills") { DrawSkills(); return; }
@@ -2757,7 +2774,7 @@ namespace BlastIsland {
                 GUI.Label(new Rect(VW / 2 - 70, 2, 140, 16), Mathf.RoundToInt(fpsShown) + " FPS  " + (fpsShown > 0 ? (1000f / fpsShown).ToString("F0") : "-") + " ms", fs);
                 GUI.color = Color.white;
             }
-            if (clientUrl != null) {
+            if (clientUrl != null || netClient) {
                 if (phase == "wait") { GUI.Label(new Rect(VW / 2 - 100, VH / 2, 220, 40), "CONNECTING...", big); return; }
                 if (phase == "over") { GUI.Label(new Rect(VW / 2 - 120, VH / 2, 260, 40), "MATCH OVER", big); return; }
                 DrawClientHud();
@@ -3376,16 +3393,39 @@ namespace BlastIsland {
             var ts = new GUIStyle(titleStyle) { fontSize = 58 };
             GUI.Label(new Rect(0, H * .15f, W, 72), "BLAST ISLAND", ts);
             GUI.color = Color.white;
-            // the one way in: a thumb-sized PLAY, high contrast against the dark room
-            float bw = 430f, bh = 118f;
-            float bx = W * .5f - bw * .5f, by = H * .52f;
+            // online first: create a room, or join one by its 4-character code. SOLO keeps the offline match.
+            float bw = 430f, bh = 92f;
+            float bx = W * .5f - bw * .5f, by = H * .40f;
+            var pb = new GUIStyle(btnStyle) { fontSize = 34, fontStyle = FontStyle.Bold };
             GUI.color = new Color(1f, .86f, .32f, 1f);
-            GUI.DrawTexture(new Rect(bx - 6, by - 6, bw + 12, bh + 12), white); // bright rim so the button reads as the action
+            GUI.DrawTexture(new Rect(bx - 6, by - 6, bw + 12, bh + 12), white); // bright rim: creating a room is the headline action
             GUI.color = Color.white;
             GUI.backgroundColor = new Color(.03f, .42f, .24f, 1f);
-            var pb = new GUIStyle(btnStyle) { fontSize = 44, fontStyle = FontStyle.Bold };
-            if (GUI.Button(new Rect(bx, by, bw, bh), "PLAY", pb)) phase = "lobby";
+            if (GUI.Button(new Rect(bx, by, bw, bh), "CREATE ROOM", pb)) CreateRoom();
             GUI.backgroundColor = Color.white;
+            // join: 4-character code field + JOIN
+            float jy = by + bh + 26f;
+            GUI.backgroundColor = new Color(1f, 1f, 1f, .9f);
+            GUI.color = new Color(1f, 1f, 1f, .9f);
+            joinCodeInput = GUI.TextField(new Rect(bx, jy, 210, 64), joinCodeInput ?? "", 4);
+            GUI.color = Color.white;
+            joinCodeInput = FilterCode(joinCodeInput);
+            GUI.backgroundColor = new Color(.03f, .42f, .24f, 1f);
+            var jb = new GUIStyle(btnStyle) { fontSize = 26, fontStyle = FontStyle.Bold };
+            bool canJoin = joinCodeInput != null && joinCodeInput.Length == 4;
+            GUI.enabled = canJoin;
+            if (GUI.Button(new Rect(bx + 226, jy, bw - 226, 64), "JOIN ROOM", jb)) JoinRoom(joinCodeInput);
+            GUI.enabled = true;
+            GUI.backgroundColor = Color.white;
+            var ss = new GUIStyle(btnStyle) { fontSize = 22, fontStyle = FontStyle.Bold };
+            GUI.backgroundColor = new Color(1f, 1f, 1f, .18f);
+            if (GUI.Button(new Rect(bx, jy + 82f, bw, 46), "SOLO VS BOTS", ss)) phase = "lobby";
+            GUI.backgroundColor = Color.white;
+            if (!string.IsNullOrEmpty(roomError)) {
+                var es = new GUIStyle(mid) { alignment = TextAnchor.MiddleCenter };
+                es.normal.textColor = new Color(1f, .55f, .45f);
+                GUI.Label(new Rect(0, jy + 140f, W, 24), roomError, es);
+            }
             // one small help icon, top right: the rules and the controls live behind it
             GUI.backgroundColor = new Color(1f, 1f, 1f, .22f);
             var hb = new GUIStyle(btnStyle) { fontSize = 26, fontStyle = FontStyle.Bold };
@@ -3412,6 +3452,139 @@ namespace BlastIsland {
             if (GUI.Button(new Rect(W * .5f - 158, H * .76f, 148, 54), "SKILLS", bb)) phase = "skills";
             if (GUI.Button(new Rect(W * .5f + 10, H * .76f, 148, 54), "BACK", bb)) phase = "menu";
             GUI.backgroundColor = Color.white;
+        }
+
+        // ================= online room (relay) =================
+        static string FilterCode(string v) {
+            if (string.IsNullOrEmpty(v)) return "";
+            var sb = new System.Text.StringBuilder(4);
+            foreach (char ch in v) {
+                if (sb.Length >= 4) break;
+                char u = char.ToUpperInvariant(ch);
+                if ((u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9')) sb.Append(u);
+            }
+            return sb.ToString();
+        }
+
+        void CreateRoom() {
+            roomError = "";
+            relay = new Net.NetRelay();
+            relay.Connect(RELAY_URL);
+            roomHost = true; netClient = false; botsOn = true;
+            roomCode = ""; relay.Create();
+            phase = "room";
+        }
+
+        void JoinRoom(string code) {
+            roomError = "";
+            relay = new Net.NetRelay();
+            relay.Connect(RELAY_URL);
+            roomHost = false; netClient = true;
+            roomCode = FilterCode(code); relay.Join(roomCode);
+            pendingJoin = JsonUtility.ToJson(new Net.JoinMsg { name = "YOU", style = "finder" });
+            joinResendT = 0f;
+            phase = "room";
+        }
+
+        void LeaveRoom() {
+            if (relay != null) relay.Leave();
+            relay = null; relayHost = null; ws = null;
+            roomHost = false; netClient = false; roomCode = ""; roomError = "";
+            pendingJoin = null; phase = "menu";
+        }
+
+        // Runs while the room screen is up: room code, membership, and (for a joiner) the welcome that starts play.
+        void RoomUpdate() {
+            if (relay == null) { phase = "menu"; return; }
+            if (!string.IsNullOrEmpty(relay.LastError)) { roomError = relay.LastError.ToUpperInvariant().Replace('_', ' '); relay.LastError = null; }
+            if (relay.Failed) { roomError = "RELAY UNREACHABLE"; LeaveRoom(); return; }
+            if (relay.Code != null) {
+                roomCode = relay.Code;
+                if (roomHost && relayHost == null) { relayHost = new Net.RelayServer(relay); ws = relayHost; }
+            }
+            if (!roomHost) { // joiner: keep asking to be seated until the host seats us
+                if (pendingJoin != null) {
+                    joinResendT -= Time.unscaledDeltaTime;
+                    if (relay.Connected && joinResendT <= 0f) { relay.Send(pendingJoin); joinResendT = .8f; }
+                }
+                string msg;
+                while (relay.TryDequeue(out msg)) {
+                    if (Net.Codec.Kind(msg) == "welcome") {
+                        var w = JsonUtility.FromJson<Net.WelcomeMsg>(msg);
+                        myNetId = w.id; pendingJoin = null; phase = "play"; return;
+                    }
+                }
+            }
+        }
+
+        // Host start: a ROOM_MAX-slot match. Humans take the low slots as their joins arrive, bots hold the rest.
+        void StartRoomMatch() {
+            int slots = botsOn ? ROOM_MAX : Mathf.Clamp(1 + (relay != null ? relay.Peers.Count : 0), 1, ROOM_MAX);
+            var list = new List<(string id, string name, string style)>();
+            for (int i = 0; i < slots; i++) list.Add(("p" + i, NAMES[i], i == 0 ? "finder" : Rules.STYLES[rng.Next(3)]));
+            core = new MatchCore(list);
+            LoadProgress();
+            ApplySkill();
+            ents.Clear();
+            for (int i = 0; i < slots; i++) {
+                float a = i / (float)slots * Mathf.PI * 2f;
+                var e = SpawnFighterVisual(NAMES[i], i, new Vector3(Mathf.Cos(a) * 26, 1f, Mathf.Sin(a) * 26));
+                e.id = "p" + i; e.style = i == 0 ? "finder" : core.ById("p" + i).style;
+                e.isBot = i != 0;
+                if (e.isBot) e.brain = new BotBrain(e.id, 42 + i * 7);
+                ents.Add(e);
+            }
+            camYaw = Mathf.Atan2(ents[0].pos.x, ents[0].pos.z);
+            Banner("BATTLE START");
+            phase = "play";
+        }
+
+        // Room screen: the code to share, the four slots, and the host's start.
+        void DrawRoom() {
+            float W = VW, H = VH;
+            GUI.color = new Color(.02f, .1f, .05f, .95f);
+            GUI.DrawTexture(new Rect(0, 0, W, H), white);
+            GUI.color = THEME_ACCENT;
+            GUI.Label(new Rect(0, H * .05f, W, 44), roomHost ? "YOUR ROOM" : "JOINED ROOM", titleStyle);
+            GUI.color = Color.white;
+            var cs = new GUIStyle(mid) { alignment = TextAnchor.MiddleCenter };
+            var codeStyle = new GUIStyle(titleStyle) { fontSize = 64 };
+            string shown = string.IsNullOrEmpty(roomCode) ? "----" : roomCode;
+            GUI.color = new Color(1f, .86f, .32f);
+            GUI.Label(new Rect(0, H * .16f, W, 74), shown, codeStyle);
+            GUI.color = Color.white;
+            GUI.Label(new Rect(0, H * .16f + 76f, W, 22), string.IsNullOrEmpty(roomCode) ? "talking to the relay..." : "share this code - friends type it on JOIN ROOM", cs);
+            // four slots
+            float sy = H * .38f, sh = 40f;
+            int peers = relay != null ? relay.Peers.Count : 0;
+            for (int i = 0; i < ROOM_MAX; i++) {
+                bool me = roomHost ? i == 0 : false;
+                bool human = me || i < peers + (roomHost ? 1 : 0);
+                string label;
+                if (me) label = "SLOT " + (i + 1) + "   YOU (HOST)";
+                else if (roomHost) label = "SLOT " + (i + 1) + (i < peers + 1 ? "   PLAYER" : (botsOn ? "   BOT" : "   EMPTY"));
+                else label = "SLOT " + (i + 1) + (i == 0 ? "   HOST" : (i <= peers ? "   PLAYER" : (botsOn ? "   BOT" : "   EMPTY")));
+                GUI.color = me ? GOLD : human ? Color.white : new Color(1f, 1f, 1f, .45f);
+                GUI.Label(new Rect(W * .28f, sy + i * sh, W * .5f, sh - 8f), label, mid);
+                GUI.color = Color.white;
+            }
+            var bs = new GUIStyle(btnStyle) { fontSize = 22, fontStyle = FontStyle.Bold };
+            if (roomHost) {
+                GUI.backgroundColor = botsOn ? new Color(.16f, .62f, .42f, .9f) : new Color(1f, 1f, 1f, .2f);
+                if (GUI.Button(new Rect(W * .5f - 250, H * .80f, 230, 52), "BOTS: " + (botsOn ? "ON" : "OFF"), bs)) botsOn = !botsOn;
+                GUI.backgroundColor = new Color(1f, .78f, .25f, .95f);
+                if (GUI.Button(new Rect(W * .5f + 10, H * .80f, 230, 52), "START", bs)) StartRoomMatch();
+            } else {
+                GUI.Label(new Rect(0, H * .78f, W, 26), peers == 0 ? "waiting for the host..." : "waiting for the host to start...", cs);
+            }
+            GUI.backgroundColor = new Color(1f, .5f, .35f, .9f);
+            if (GUI.Button(new Rect(W - 170, 14, 150, 44), "LEAVE", bs)) LeaveRoom();
+            GUI.backgroundColor = Color.white;
+            if (!string.IsNullOrEmpty(roomError)) {
+                var es = new GUIStyle(small) { alignment = TextAnchor.MiddleCenter };
+                es.normal.textColor = new Color(1f, .55f, .45f);
+                GUI.Label(new Rect(0, H * .90f, W, 20), roomError, es);
+            }
         }
 
         // Lobby (VERIFIED V1 t090: player list, avg STAGE, style select, map preview, countdown)
