@@ -1116,7 +1116,7 @@ namespace BlastIsland {
             var animator = src.GetComponentInChildren<Animator>();
             if (animator == null && prefab.name.StartsWith("Base_Male")) animator = src.AddComponent<Animator>(); // glTF import brings no Animator
             if (animator != null && prefab.name.StartsWith("Base_Male")) { var vrmAv = Resources.Load<Avatar>("Models/Anime/Base_Male_Avatar"); if (vrmAv != null) { animator.avatar = vrmAv; Debug.Log("VRM_AVATAR " + (vrmAv.isValid ? "VALID" : "INVALID") + " human=" + vrmAv.isHuman); } }
-            if (prefab.name.StartsWith("Base_Male")) AttachMask(src.transform, root); // needs the humanoid avatar first: the head bone is resolved through it
+            if (prefab.name.StartsWith("Base_Male")) BlankFace(src.transform); // no mask: the face is blanked to plain skin (his call, Dec 6)
             var ctrl = Resources.Load<RuntimeAnimatorController>("Models/Anime/FighterAnims");
             if (animator != null && animator.avatar != null && animator.avatar.isValid && animator.avatar.isHuman && ctrl != null) {
                 animator.runtimeAnimatorController = ctrl;
@@ -1537,32 +1537,38 @@ namespace BlastIsland {
         // Face mask: CC0 twin-cartridge respirator (Innerscene), sized to an adult head and placed on
         // the head bone. Offsets are URL-tunable (?maskf= / ?masku= / ?masks=) so the fit can be fixed
         // from a frame without another build; the tuned numbers get baked in afterwards.
-        void AttachMask(Transform src, Transform root) {
-            var prefab = Resources.Load<GameObject>("Models/Anime/Mask/respirator");
-            if (prefab == null) { Debug.Log("MASK missing"); return; }
-            var animator = src.GetComponentInChildren<Animator>();
-            if (animator == null || !animator.isHuman) { Debug.Log("MASK no humanoid rig"); return; }
-            var head = animator.GetBoneTransform(HumanBodyBones.Head);
-            if (head == null) { Debug.Log("MASK no head bone"); return; }
-            var go = Instantiate(prefab);
-            go.name = "FaceMask";
-            foreach (var c in go.GetComponentsInChildren<Collider>()) Destroy(c);
-            var mf = go.AddComponent<MaskFollower>();
-            mf.head = head; mf.facing = root;
-            mf.forward = QFloat("maskf", -.14f);
-            mf.up = QFloat("masku", -.028f);
-            mf.scale = QFloat("masks", .80f); // tuned from frames: nose/mouth covered, eyes and brows clear
-            var sh = Shader.Find("Legacy Shaders/Diffuse");
-            if (sh != null) foreach (var r in go.GetComponentsInChildren<Renderer>()) {
-                var mats = r.sharedMaterials; var nm = new Material[mats.Length];
-                for (int j = 0; j < mats.Length; j++) {
-                    var m = new Material(sh);
-                    if (mats[j] != null) { m.color = mats[j].color; if (mats[j].mainTexture != null) m.mainTexture = mats[j].mainTexture; }
-                    nm[j] = m;
+        void BlankFace(Transform src) {
+            // His call, Dec 6: mask off entirely, face blank - no eyes, lashes, eyeline or brows, mouth kept.
+            // The VRoid face is one baked mesh whose features are separate submeshes. Deleting the eye submeshes left
+            // open sockets (the face has holes where the eyeballs sit); repainting them with a flat colour read as a
+            // paler patch; pointing their UVs at a skin pixel kept sampling the dark eye area. So the feature slots
+            // keep their geometry and get the face's own skin shader carrying a one-pixel skin colour: same lighting,
+            // same tone, no hole and nothing drawn.
+            var skinCol = new Color(1f, 1f, .843f); // measured off the rendered face in a frame: the face lights up to near-white cream
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            tex.SetPixel(0, 0, skinCol); tex.Apply();
+            int slots = 0;
+            foreach (var r in src.GetComponentsInChildren<Renderer>()) {
+                var mats = r.sharedMaterials;
+                Material skinMat = null;
+                for (int i = 0; i < mats.Length; i++) {
+                    var m = mats[i]; if (m == null) continue;
+                    string k = (m.name + "|" + (m.mainTexture != null ? m.mainTexture.name : "")).ToLowerInvariant();
+                    if (k.Contains("skin")) { skinMat = m; break; }
                 }
-                r.sharedMaterials = nm;
+                Material blank = null;
+                if (skinMat != null) { blank = new Material(skinMat); blank.mainTexture = tex; blank.color = Color.white; }
+                else { var sh = Shader.Find("Unlit/Color"); if (sh != null) { blank = new Material(sh); blank.color = skinCol; } }
+                if (blank == null) continue;
+                bool changed = false;
+                for (int i = 0; i < mats.Length; i++) {
+                    var m = mats[i]; if (m == null) continue;
+                    string k = (m.name + "|" + (m.mainTexture != null ? m.mainTexture.name : "")).ToLowerInvariant();
+                    if (k.Contains("eye") || k.Contains("lash") || k.Contains("brow")) { mats[i] = blank; changed = true; slots++; }
+                }
+                if (changed) r.sharedMaterials = mats;
             }
-            Debug.Log("MASK_BOUND bone=" + head.name + " f=" + mf.forward + " u=" + mf.up + " s=" + mf.scale);
+            Debug.Log("FACE_BLANK slots=" + slots);
         }
 
         static float QFloat(string key, float dflt) { // small URL number reader for the mask fit
