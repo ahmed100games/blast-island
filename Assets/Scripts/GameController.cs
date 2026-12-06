@@ -1549,9 +1549,9 @@ namespace BlastIsland {
             foreach (var c in go.GetComponentsInChildren<Collider>()) Destroy(c);
             var mf = go.AddComponent<MaskFollower>();
             mf.head = head; mf.facing = root;
-            mf.forward = QFloat("maskf", -.20f);
-            mf.up = QFloat("masku", -.02f);
-            mf.scale = QFloat("masks", .80f);
+            mf.forward = QFloat("maskf", -.14f);
+            mf.up = QFloat("masku", -.028f);
+            mf.scale = QFloat("masks", .80f); // tuned from frames: nose/mouth covered, eyes and brows clear
             var sh = Shader.Find("Legacy Shaders/Diffuse");
             if (sh != null) foreach (var r in go.GetComponentsInChildren<Renderer>()) {
                 var mats = r.sharedMaterials; var nm = new Material[mats.Length];
