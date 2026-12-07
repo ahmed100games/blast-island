@@ -32,7 +32,7 @@ jobs:
           TS=$(date +%s%3N)
           BODY=$(jq -cn --arg kn "$KEY_NAME" --argjson ttl "$TTL_MS" --argjson ts "$TS" \
             --arg cap '{"blast:*":["publish","subscribe","presence"]}' \
-            '{keyName:$kn, ttl:$ttl, timestamp:$ts, capability:$cap}')
+            '{keyName:$kn, ttl:$ttl, timestamp:$ts, clientId:"*", capability:$cap}')
           code=$(curl -sS -o /tmp/token.json -w '%{http_code}' \
             -u "$KEY_NAME:$KEY_SECRET" \
             -X POST "https://rest.ably.io/keys/$KEY_NAME/requestToken" \

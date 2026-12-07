@@ -1,5 +1,8 @@
 {
-  "token": "mrFXKw.FCr_SYNNxWIq9hJ1i9TqE7rJSI8ckC_X-EJ2b7E86pSB3gKC3qvXUEZmoAuy9F1A4RaPyA-ZguXkH7RPHcWwOaPpb2FSY-xmMXoCNsl9jT6lCFiPfKrdURgA3T1Wwm2hqxXi10XYOA1jH7PIufltWCa_CXm_ZXAw_qh3mNKCym0c",
-  "expires": 1796621082883,
-  "issued": 1796599482883
+	"token": "mrFXKw.FbbjpkVDxmOMCLln7QhN7zpayJFLCuEu2FsHibw1E-JKzfMQMKBG2DtzV6lMUAt6fv4oFzA_oe9HnnPmRDM_1iqC-9_ZM6nR8H_prBg7UYVQENViTg9qw8VxE8Iz5FnDJZugLS3w1Y0ePybYcJ_z2PuUiXpcY9z6vpY1YzaBsF5M",
+	"keyName": "mrFXKw.fQH-mg",
+	"issued": 1796601922003,
+	"expires": 1796605522003,
+	"capability": "{\"blast:*\":[\"presence\",\"publish\",\"subscribe\"]}",
+	"clientId": "*"
 }
