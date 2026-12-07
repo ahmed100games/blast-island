@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           KEY_NAME="${ABLY_KEY%%:*}"
           KEY_SECRET="${ABLY_KEY#*:}"
-          TTL_MS=$(( 6 * 3600 * 1000 ))
+          TTL_MS=$(( 24 * 3600 * 1000 ))   # 24h: always a full day of margin over the 3-hourly refresh
           TS=$(date +%s%3N)
           BODY=$(jq -cn --arg kn "$KEY_NAME" --argjson ttl "$TTL_MS" --argjson ts "$TS" \
             --arg cap '{"blast:*":["publish","subscribe","presence"]}' \
