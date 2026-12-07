@@ -5,7 +5,7 @@ name: ably-token
 # the API key. The key itself lives only in the ABLY_KEY repo secret.
 on:
   schedule:
-    - cron: "7 */3 * * *"   # every 3 hours, off the hour to avoid the rush
+    - cron: "7 * * * *"   # hourly, off the hour: a 2-hour token is always replaced with an hour to spare
   workflow_dispatch:
 
 permissions:
@@ -28,10 +28,10 @@ jobs:
           set -euo pipefail
           KEY_NAME="${ABLY_KEY%%:*}"
           KEY_SECRET="${ABLY_KEY#*:}"
-          TTL_MS=$(( 24 * 3600 * 1000 ))   # 24h: always a full day of margin over the 3-hourly refresh
+          TTL_MS=$(( 2 * 3600 * 1000 ))    # 2h: short shared window, replaced hourly so the file never goes stale
           TS=$(date +%s%3N)
           BODY=$(jq -cn --arg kn "$KEY_NAME" --argjson ttl "$TTL_MS" --argjson ts "$TS" \
-            --arg cap '{"blast:*":["publish","subscribe","presence"]}' \
+            --arg cap '{"blast:room:*":["publish","subscribe","presence"]}' \
             '{keyName:$kn, ttl:$ttl, timestamp:$ts, clientId:"*", capability:$cap}')
           code=$(curl -sS -o /tmp/token.json -w '%{http_code}' \
             -u "$KEY_NAME:$KEY_SECRET" \
