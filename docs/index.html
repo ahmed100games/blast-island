@@ -6,6 +6,11 @@
     <title>Unity Web Player | Blast Island</title>
     <link rel="shortcut icon" href="TemplateData/favicon.ico">
     <link rel="stylesheet" href="TemplateData/style.css">
+    <style>
+      /* a finger that drags on the canvas must move the game, not scroll or zoom the page */
+      #unity-canvas { touch-action: none; }
+      body { overscroll-behavior: none; }
+    </style>
   </head>
   <body>
     <div id="unity-container" class="unity-desktop">
@@ -52,7 +57,7 @@
         updateBannerVisibility();
       }
 
-      var buildUrl = "Build72";
+      var buildUrl = "Build73";
       var loaderUrl = buildUrl + "/WebGL.loader.js";
       var config = {
         arguments: [],
@@ -88,7 +93,7 @@
       // JS_FileSystem_Sync() behavior, but in future Unity version, this will be
       // expected to change.
 
-      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && window.matchMedia("(pointer: coarse)").matches)) { // any touch-first device fills the screen, not just the UA list
         // Mobile device style: fill the whole browser client area with the game canvas:
 
         var meta = document.createElement('meta');
